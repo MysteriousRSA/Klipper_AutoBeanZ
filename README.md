@@ -1,35 +1,28 @@
-# Klipper AutoBeanZ
+# Klipper AutoBeanZ (`[beanz]`)
 
-A generic **Klipper / Kalico plugin** for automatic Z-offset calibration on any 3D printer that pairs a **primary bed probe** (`[bltouch]` or `[probe]` — CR-Touch, BLTouch, inductive, Klicky, microprobe, etc.) with an **off-bed load cell / strain gauge**.
+A minimal **Klipper / Kalico plugin** for automatic Z-offset calibration on any printer that pairs an already-calibrated **primary bed probe** (`[probe]` or `[bltouch]`) with an already-calibrated **off-bed load cell** (`[load_cell_probe]` with `register_as_probe: False`, or `[load_cell]`).
 
 ---
 
-## Sequence (`AUTO_BEANZ_CALIBRATE`)
+## Sequence (`BEANZ_CALIBRATE`)
 
-1. **Home the printer** (`home_mode: if_needed` runs `G28` automatically if not homed, or set `home_mode: always`).
-2. **(Optional) Nozzle cleaning sequence** (`nozzle_clean_gcode` — e.g. `CLEAN_NOZZLE` or SimpleAF `_SAF_NOZZLE_WIPE`).
-3. **Position the bed probe over the loadcell** at `(pad_x - probe.x_offset, pad_y - probe.y_offset)` and measure `probe_raw_z` across `samples` taps.
-4. **Position the nozzle over the loadcell** at `(pad_x, pad_y)` and measure `nozzle_z` across `samples` taps.
-5. **Compare Z measurements and apply the exact Z-offset**:
+1. **Home the printer** (`G28` if X/Y/Z are not already homed).
+2. **Run `prep_gcode`** (optional — e.g., deploy a servo or run nozzle cleaning after homing).
+3. **Probe Z over the loadcell with `primary_probe`** at `(sensor_x - probe.x_offset, sensor_y - probe.y_offset)` (`probe_samples` runs, median value).
+4. **Probe Z over the loadcell with the nozzle** at `(sensor_x, sensor_y)` using `loadcell` (`probe_samples` runs, median value).
+5. **Run `end_gcode`** (optional — e.g., retract a servo).
+6. **Compare Z measurements and apply the new Z-offset**:
    ```text
-   measured_z_offset = probe_raw_z - nozzle_z - deflection_offset
-   gcode_z_offset    = configured_probe_z_offset - measured_z_offset + extra_offset
+   measured_z_offset = probe_raw_z - nozzle_z
+   gcode_z_offset    = configured_probe_z_offset - measured_z_offset
    ```
-   Applies `SET_GCODE_OFFSET Z=<gcode_z_offset>` so nozzle swaps, thermal expansion, and mount drift are compensated automatically — independent of the loadcell pad's physical height!
-
----
-
-## Kalico / SimpleAF & Mainline Klipper Integration
-
-- **Kalico / SimpleAF (Recommended):** Uses Kalico's native `[load_cell_probe]` with **`register_as_probe: False`** (the same multi-probe pattern used by SimpleAF's `loadcells_zoffset` for Ender 3 V3 KE / K1). Your primary `[bltouch]` / `[probe]` stays registered as the default bed probe, while AutoBeanZ drives Kalico's native `LoadCellEndstop`, `TapAnalysis`, `TapQualityClassifier`, `pullback_speed`, and `pullback_distance`.
-- **Mainline Klipper fallback:** If your Klipper fork does not support `register_as_probe: False` on `[load_cell_probe]`, configure `[load_cell <name>]` (or a digital `trigger_pin`) instead.
-- **Dedicated config folder:** [install.sh](install.sh) creates `<printer_data>/config/auto_beanz/` with a single primary [auto_beanz.cfg](config/auto_beanz/auto_beanz.cfg) where you set loadcell XY points, movement speeds, probing speeds, and pullback speed/distance.
+   Executes `SET_GCODE_OFFSET Z=<gcode_z_offset>`, then optionally runs `G28 Z` if `home_after_measurement: True`.
 
 ---
 
 ## Installation
 
-SSH into your Klipper host (Raspberry Pi, CB1/BTT Pi, Nebula Pad / SimpleAF, etc.) and run:
+SSH into your Klipper/Kalico host (Raspberry Pi, CB1/BTT Pi, Nebula Pad / SimpleAF, etc.) and run:
 
 ```bash
 cd ~    # or /usr/data on Creality OS / Nebula Pad
@@ -39,43 +32,38 @@ chmod +x install.sh
 ./install.sh
 ```
 
-If your Klipper/Moonraker paths are non-standard, pass them explicitly:
+[install.sh](install.sh) symlinks [beanz.py](klippy/extras/beanz.py) into Klipper's `klippy/extras/` and creates `<printer_data>/config/beanz/` with a single primary configuration file: [beanz.cfg](config/beanz/beanz.cfg).
 
-```bash
-./install.sh -k /path/to/klipper -m /path/to/moonraker.conf -c /path/to/config
-```
-
-Then include the primary config in your `printer.cfg`:
+Add it to `printer.cfg`:
 
 ```ini
-[include auto_beanz/auto_beanz.cfg]
+[include beanz/beanz.cfg]
 ```
 
 ---
 
-## Initial Setup & Calibration
+## Configuration (`beanz/beanz.cfg`)
 
-1. **Mount & Wire Sensor**
-   - See [docs/HARDWARE_MOUNTING.md](docs/HARDWARE_MOUNTING.md) for off-bed mounting geometry and XY reachability checks.
-   - See [docs/WIRING_FLY_E3_ULTRA.md](docs/WIRING_FLY_E3_ULTRA.md) for an example wiring guide (Mellow Fly E3 Pro Ultra + Ender 3 V3 KE strain gauge PCB).
-2. **Verify & Calibrate the Load Cell**
-   ```gcode
-   LOAD_CELL_DIAGNOSTIC
-   LOAD_CELL_CALIBRATE
-   SAVE_CONFIG
-   ```
-3. **Set `pad_xy_position` & Speeds in `auto_beanz/auto_beanz.cfg`**
-   - Set one `X, Y` point (or multiple points, one per line) over your loadcell strike plate.
-   - Verify your primary bed probe can also reach `(pad_x - probe.x_offset, pad_y - probe.y_offset)` inside `stepper_x` / `stepper_y` limits.
-   - Adjust `travel_speed`, `z_hop_speed`, `probing_speed`, `pullback_speed`, `pullback_dist`, `approach_z`, and `safe_z`.
-4. **Test Individual Probes & Calibration**
-   ```gcode
-   AUTO_BEANZ_PROBE_BED_PROBE
-   AUTO_BEANZ_PROBE_NOZZLE
-   AUTO_BEANZ_CALIBRATE APPLY=0
-   ```
-5. **Add to `START_PRINT`**
-   - See [config/auto_beanz/macros_start_print.cfg](config/auto_beanz/macros_start_print.cfg). Probing at ~150°C with a clean nozzle before `BED_MESH_CALIBRATE` avoids filament ooze throwing off the loadcell tap.
+Your primary probe and loadcell must already be configured and calibrated separately (e.g. `LOAD_CELL_DIAGNOSTIC` + `LOAD_CELL_CALIBRATE` for `[load_cell_probe]` with `register_as_probe: False` in Kalico/SimpleAF, and `PROBE_CALIBRATE` for `[bltouch]`/`[probe]`).
+
+```ini
+[beanz]
+primary_probe:                 # Name of primary probe (blank = Klipper default)
+loadcell:                      # Name of loadcell (blank = Klipper/Kalico default)
+probe_speed: 1.0               # Z speed while probing (mm/s)
+probe_samples: 3               # Number of runs per sensor (median is used)
+home_after_measurement: False  # Re-home Z (G28 Z) after applying the new offset
+
+sensor_x: 0.0                  # X coordinate of the off-bed loadcell
+sensor_y: 0.0                  # Y coordinate of the off-bed loadcell
+travel_speed: 120.0            # XY travel speed to the sensor coordinates (mm/s)
+safe_z: 10.0                   # Minimum Z height for safe XY travel (mm)
+
+prep_gcode:
+end_gcode:
+```
+
+> Note: INI config sections cannot have two keys both named `speed`, so Z probing speed is `probe_speed` and XY travel speed is `travel_speed`.
 
 ---
 
@@ -83,34 +71,37 @@ Then include the primary config in your `printer.cfg`:
 
 | Command | Description |
 | --- | --- |
-| `AUTO_BEANZ_CALIBRATE [HOME=0\|1] [APPLY=0\|1] [SAMPLES=n] [DEFLECTION_OFFSET=x] [EXTRA_OFFSET=x]` | Run full sequence: Home -> Clean -> Bed Probe -> Nozzle Loadcell -> Set Z offset |
-| `AUTO_BEANZ_PROBE_BED_PROBE [SAMPLES=n]` | Probe only the loadcell pad with the primary bed probe (`AUTO_BEANZ_PROBE_CRTOUCH` also aliased) |
-| `AUTO_BEANZ_PROBE_NOZZLE [SAMPLES=n]` | Probe only the loadcell pad with the nozzle |
-| `AUTO_BEANZ_STATUS` | Print active sensor mode, target XY points, and last calibration result |
-| `AUTO_BEANZ_SET_DEFLECTION [DEFLECTION_OFFSET=x] [EXTRA_OFFSET=x]` | Temporarily adjust offsets in memory |
+| `BEANZ_CALIBRATE [SAMPLES=n]` | Run the full sequence and apply `SET_GCODE_OFFSET Z=...` |
+| `BEANZ_STATUS` | Show sensor coordinates, configured probe offset, and last calibration result |
+
+(`AUTO_BEANZ_CALIBRATE` is also registered as an alias for `BEANZ_CALIBRATE`.)
+
+---
+
+## Example `START_PRINT` Integration
+
+```ini
+[gcode_macro START_PRINT]
+gcode:
+    {% set BED_TEMP = params.BED_TEMP|default(60)|float %}
+    {% set EXTRUDER_TEMP = params.EXTRUDER_TEMP|default(210)|float %}
+    M140 S{BED_TEMP}
+    M104 S150                  # Soften tip residue without oozing
+    M190 S{BED_TEMP}
+    M109 S150
+    SET_GCODE_OFFSET Z=0.0
+    G28
+    BEANZ_CALIBRATE
+    BED_MESH_CALIBRATE ADAPTIVE=1
+    M109 S{EXTRUDER_TEMP}
+```
 
 ---
 
 ## Example Hardware Guides
 
-- [docs/HARDWARE_MOUNTING.md](docs/HARDWARE_MOUNTING.md) — General mounting & reachability guide (includes an Ender 3 V2 + Sprite Pro + CR-Touch worked example)
+- [docs/HARDWARE_MOUNTING.md](docs/HARDWARE_MOUNTING.md) — Off-bed mounting geometry & reachability (with Ender 3 V2 + Sprite Pro + CR-Touch example)
 - [docs/WIRING_FLY_E3_ULTRA.md](docs/WIRING_FLY_E3_ULTRA.md) — Example board wiring (Mellow Fly E3 Pro Ultra + Ender 3 V3 KE strain gauge PCB + Nebula Pad / SimpleAF)
-
----
-
-## Moonraker Update Manager
-
-`install.sh` automatically appends this block to `moonraker.conf`:
-
-```ini
-[update_manager auto_beanz]
-type: git_repo
-path: ~/Klipper_AutoBeanZ
-origin: https://github.com/MysteriousRSA/Klipper_AutoBeanZ.git
-install_script: install.sh
-managed_services: klipper
-primary_branch: main
-```
 
 ---
 

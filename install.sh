@@ -1,12 +1,12 @@
 #!/bin/sh
-# Klipper AutoBeanZ installer
+# Klipper AutoBeanZ ([beanz]) installer
 # Supports standard SBC Klipper (~/klipper) and Nebula Pad / SimpleAF (/usr/data/klipper).
 
 set -eu
 
 REPO_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-PLUGIN_SRC="${REPO_DIR}/klippy/extras/auto_beanz.py"
-CFG_DIR_SRC="${REPO_DIR}/config/auto_beanz"
+PLUGIN_SRC="${REPO_DIR}/klippy/extras/beanz.py"
+CFG_SRC="${REPO_DIR}/config/beanz/beanz.cfg"
 
 KLIPPER_DIR=""
 CONFIG_DIR=""
@@ -20,7 +20,7 @@ Usage: $0 [options]
   -k <path>   Path to Klipper directory (auto-detected if omitted)
   -c <path>   Path to printer_data/config directory (auto-detected if omitted)
   -m <path>   Path to moonraker.conf (auto-detected if omitted)
-  -u          Uninstall AutoBeanZ symlink
+  -u          Uninstall Beanz symlink
   -n          Do not restart Klipper after installing
   -h          Show this help message
 EOF
@@ -69,7 +69,7 @@ link_plugin() {
         echo "ERROR: Could not find Klipper extras directory. Pass -k <klipper_dir>." >&2
         exit 1
     fi
-    target="${KLIPPER_DIR}/klippy/extras/auto_beanz.py"
+    target="${KLIPPER_DIR}/klippy/extras/beanz.py"
     if [ "$UNINSTALL" -eq 1 ]; then
         if [ -L "$target" ] || [ -f "$target" ]; then
             rm -f "$target"
@@ -84,33 +84,28 @@ link_plugin() {
     echo "Linked ${target} -> ${PLUGIN_SRC}"
 }
 
-install_sample_config() {
+install_config() {
     if [ "$UNINSTALL" -eq 1 ] || [ -z "$CONFIG_DIR" ] || [ ! -d "$CONFIG_DIR" ]; then
         return 0
     fi
-    dest_dir="${CONFIG_DIR}/auto_beanz"
+    dest_dir="${CONFIG_DIR}/beanz"
     mkdir -p "$dest_dir"
 
-    for src_file in "${CFG_DIR_SRC}"/*.cfg; do
-        [ -f "$src_file" ] || continue
-        base_name="$(basename "$src_file")"
-        dest_file="${dest_dir}/${base_name}"
-        if [ ! -f "$dest_file" ]; then
-            cp "$src_file" "$dest_file"
-            echo "Copied ${base_name} to ${dest_file}"
-        else
-            echo "Existing ${dest_file} found; leaving untouched."
-        fi
-    done
-    echo "Config folder ready: ${dest_dir}"
-    echo "Add '[include auto_beanz/auto_beanz.cfg]' to your printer.cfg!"
+    dest_cfg="${dest_dir}/beanz.cfg"
+    if [ ! -f "$dest_cfg" ]; then
+        cp "$CFG_SRC" "$dest_cfg"
+        echo "Created ${dest_cfg}"
+    else
+        echo "Existing ${dest_cfg} found; leaving untouched."
+    fi
+    echo "Include in printer.cfg with: [include beanz/beanz.cfg]"
 }
 
 add_moonraker_update_manager() {
     if [ "$UNINSTALL" -eq 1 ] || [ -z "$MOONRAKER_CONF" ] || [ ! -f "$MOONRAKER_CONF" ]; then
         return 0
     fi
-    if grep -q "\[update_manager auto_beanz\]" "$MOONRAKER_CONF"; then
+    if grep -q "\[update_manager beanz\]" "$MOONRAKER_CONF" || grep -q "\[update_manager auto_beanz\]" "$MOONRAKER_CONF"; then
         echo "Moonraker update_manager entry already present in ${MOONRAKER_CONF}"
         return 0
     fi
@@ -122,7 +117,7 @@ add_moonraker_update_manager() {
 
     cat <<EOF >> "$MOONRAKER_CONF"
 
-[update_manager auto_beanz]
+[update_manager beanz]
 type: git_repo
 path: ${REPO_DIR}
 origin: ${origin_url}
@@ -130,7 +125,7 @@ install_script: install.sh
 managed_services: klipper
 primary_branch: main
 EOF
-    echo "Added [update_manager auto_beanz] to ${MOONRAKER_CONF}"
+    echo "Added [update_manager beanz] to ${MOONRAKER_CONF}"
 }
 
 restart_klipper() {
@@ -151,7 +146,7 @@ restart_klipper() {
 
 detect_paths
 link_plugin
-install_sample_config
+install_config
 add_moonraker_update_manager
 restart_klipper
 echo "Done."
