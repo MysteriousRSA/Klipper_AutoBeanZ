@@ -1,5 +1,5 @@
 # Klipper AutoBeanZ - Automatic Z-Offset Calibration using an off-bed
-# Loadcell / Strain Gauge alongside a CR-Touch / BLTouch bed probe.
+# Loadcell / Strain Gauge alongside any Klipper bed probe ([probe] / [bltouch]).
 #
 # Copyright (C) 2026 Klipper_AutoBeanZ contributors
 #
@@ -277,9 +277,14 @@ class AutoBeanZ:
             desc=self.cmd_AUTO_BEANZ_PROBE_NOZZLE_help,
         )
         self.gcode.register_command(
+            "AUTO_BEANZ_PROBE_BED_PROBE",
+            self.cmd_AUTO_BEANZ_PROBE_BED_PROBE,
+            desc=self.cmd_AUTO_BEANZ_PROBE_BED_PROBE_help,
+        )
+        self.gcode.register_command(
             "AUTO_BEANZ_PROBE_CRTOUCH",
-            self.cmd_AUTO_BEANZ_PROBE_CRTOUCH,
-            desc=self.cmd_AUTO_BEANZ_PROBE_CRTOUCH_help,
+            self.cmd_AUTO_BEANZ_PROBE_BED_PROBE,
+            desc=self.cmd_AUTO_BEANZ_PROBE_BED_PROBE_help,
         )
         self.gcode.register_command(
             "AUTO_BEANZ_STATUS",
@@ -667,7 +672,7 @@ class AutoBeanZ:
     # ------------------------------------------------------------------
 
     cmd_AUTO_BEANZ_CALIBRATE_help = (
-        "Probe off-bed loadcell with nozzle and CR-Touch to set exact Z offset"
+        "Probe off-bed loadcell with nozzle and bed probe to set exact Z offset"
     )
 
     def cmd_AUTO_BEANZ_CALIBRATE(self, gcmd):
@@ -678,7 +683,7 @@ class AutoBeanZ:
 
         nozzle_xy, probe_xy, cfg_z_offset = self._compute_targets()
         self._check_homed_and_bounds(
-            [("nozzle_pad", nozzle_xy), ("crtouch_over_pad", probe_xy)]
+            [("nozzle_pad", nozzle_xy), ("probe_over_pad", probe_xy)]
         )
         self._check_nozzle_temperature()
 
@@ -692,12 +697,12 @@ class AutoBeanZ:
                 )
                 self._move_xy(*probe_xy)
                 probe_raw_z, probe_samples = self._run_sampled(
-                    gcmd, self._probe_crtouch_once, "crtouch", samples
+                    gcmd, self._probe_crtouch_once, "bed_probe", samples
                 )
             else:
                 self._move_xy(*probe_xy)
                 probe_raw_z, probe_samples = self._run_sampled(
-                    gcmd, self._probe_crtouch_once, "crtouch", samples
+                    gcmd, self._probe_crtouch_once, "bed_probe", samples
                 )
                 self._move_xy(*nozzle_xy)
                 nozzle_z, nozzle_samples = self._run_sampled(
@@ -738,7 +743,7 @@ class AutoBeanZ:
         }
 
         gcmd.respond_info(
-            "auto_beanz: nozzle_z=%.5f, crtouch_raw_z=%.5f -> "
+            "auto_beanz: nozzle_z=%.5f, probe_raw_z=%.5f -> "
             "measured_z_offset=%.5f (cfg=%.5f, gcode_z_offset=%+.5f)"
             % (
                 nozzle_z,
@@ -777,23 +782,23 @@ class AutoBeanZ:
             self._move_z_safe()
         gcmd.respond_info("auto_beanz: nozzle_z=%.5f" % (nozzle_z,))
 
-    cmd_AUTO_BEANZ_PROBE_CRTOUCH_help = (
-        "Probe only the off-bed loadcell pad with the CR-Touch"
+    cmd_AUTO_BEANZ_PROBE_BED_PROBE_help = (
+        "Probe only the off-bed loadcell pad with the primary bed probe"
     )
 
-    def cmd_AUTO_BEANZ_PROBE_CRTOUCH(self, gcmd):
+    def cmd_AUTO_BEANZ_PROBE_BED_PROBE(self, gcmd):
         samples = gcmd.get_int("SAMPLES", self.samples, minval=1)
         _, probe_xy, cfg_z_offset = self._compute_targets()
-        self._check_homed_and_bounds([("crtouch_over_pad", probe_xy)])
+        self._check_homed_and_bounds([("probe_over_pad", probe_xy)])
         try:
             self._move_xy(*probe_xy)
             probe_raw_z, _ = self._run_sampled(
-                gcmd, self._probe_crtouch_once, "crtouch", samples
+                gcmd, self._probe_crtouch_once, "bed_probe", samples
             )
         finally:
             self._move_z_safe()
         gcmd.respond_info(
-            "auto_beanz: crtouch_raw_z=%.5f (bed_z=%.5f)"
+            "auto_beanz: probe_raw_z=%.5f (bed_z=%.5f)"
             % (probe_raw_z, probe_raw_z - cfg_z_offset)
         )
 
@@ -802,7 +807,7 @@ class AutoBeanZ:
     def cmd_AUTO_BEANZ_STATUS(self, gcmd):
         nozzle_xy, probe_xy, cfg_z_offset = self._compute_targets()
         msg = (
-            "auto_beanz: pad_xy=(%.2f, %.2f), crtouch_toolhead_xy=(%.2f, %.2f), "
+            "auto_beanz: pad_xy=(%.2f, %.2f), probe_toolhead_xy=(%.2f, %.2f), "
             "cfg_z_offset=%.4f, deflection_offset=%.4f, extra_offset=%.4f"
             % (
                 nozzle_xy[0],
@@ -816,7 +821,7 @@ class AutoBeanZ:
         )
         if self.last_result:
             msg += (
-                "\nlast_result: nozzle_z=%.5f, crtouch_raw_z=%.5f, "
+                "\nlast_result: nozzle_z=%.5f, probe_raw_z=%.5f, "
                 "measured_z_offset=%.5f, gcode_z_offset=%+.5f"
                 % (
                     self.last_result["nozzle_z"],

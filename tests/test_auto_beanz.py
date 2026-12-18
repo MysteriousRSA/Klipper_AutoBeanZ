@@ -512,7 +512,7 @@ class TestAutoBeanZ(unittest.TestCase):
         )
         with self.assertRaises(CommandError) as ctx:
             plugin.cmd_AUTO_BEANZ_CALIBRATE(FakeGCodeCommand())
-        self.assertIn("crtouch_over_pad", str(ctx.exception))
+        self.assertIn("probe_over_pad", str(ctx.exception))
 
     def test_temperature_guard(self):
         printer, _, _, _, plugin = self._build_env(
@@ -521,6 +521,18 @@ class TestAutoBeanZ(unittest.TestCase):
         printer.add_object("extruder", FakeExtruder(temp=215.0))
         with self.assertRaises(CommandError):
             plugin.cmd_AUTO_BEANZ_CALIBRATE(FakeGCodeCommand())
+
+    def test_probe_bed_probe_and_alias_commands(self):
+        _, _, _, _, plugin = self._build_env(
+            pad_surface_z=1.25,
+            cfg_z_offset=2.00,
+            true_z_offset=2.45,
+        )
+        gcmd_new = FakeGCodeCommand()
+        plugin.cmd_AUTO_BEANZ_PROBE_BED_PROBE(gcmd_new)
+        self.assertTrue(any("probe_raw_z=3.70000" in m for m in gcmd_new.messages))
+        self.assertIn("AUTO_BEANZ_PROBE_BED_PROBE", plugin.gcode.commands)
+        self.assertIn("AUTO_BEANZ_PROBE_CRTOUCH", plugin.gcode.commands)
 
     def test_force_safety_limit_abort(self):
         _, _, load_cell, _, plugin = self._build_env(

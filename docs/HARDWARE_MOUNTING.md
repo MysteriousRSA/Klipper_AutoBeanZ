@@ -1,66 +1,45 @@
-# Mechanical Mounting & Coordinate Geometry (Ender 3 V2 + Sprite Pro + CR-Touch)
+# Mechanical Mounting & Coordinate Geometry
 
-## 1. Where to Mount the Load Cell Off the Bed
+## 1. Reachability Requirement (Any Printer)
 
-With a **Sprite Pro Extruder** and **CR-Touch**, the CR-Touch sits to the
-**left and front** of the nozzle (`x_offset ≈ -31.8 mm`, `y_offset ≈ -40.5 mm`).
-
-Because `[auto_beanz]` must place **both** the nozzle AND the CR-Touch pin
+Because `[auto_beanz]` places **both** the nozzle and your primary bed probe
 over the **exact same point** `(pad_x, pad_y)`:
 
 - **Nozzle over pad:** `toolhead_x = pad_x`, `toolhead_y = pad_y`
-- **CR-Touch over pad:** `toolhead_x = pad_x - x_offset`, `toolhead_y = pad_y - y_offset`
+- **Bed probe over pad:** `toolhead_x = pad_x - probe.x_offset`, `toolhead_y = pad_y - probe.y_offset`
 
-### Reachability Check on an Ender 3 V2 (235 x 235 mm Bed)
+Choose an off-bed mounting location so that **both** `(pad_x, pad_y)` and
+`(pad_x - x_offset, pad_y - y_offset)` are:
+1. Within `[stepper_x]` / `[stepper_y]` `position_min` and `position_max`.
+2. Physically clear of bed clips, frame extrusions, endstops, and belt tensioners.
 
-With `x_offset = -31.8` and `y_offset = -40.5`:
-- If you mount the pad off the **RIGHT** side (`pad_x = 240`):
-  `CR-Touch toolhead_x = 240 - (-31.8) = 271.8 mm` -> **Exceeds stock X travel!**
-- If you mount the pad off the **LEFT** side (`pad_x = -10`, after shifting X endstop or extending X min):
-  `CR-Touch toolhead_x = -10 - (-31.8) = +21.8 mm` -> **Easily reachable!**
-- If you mount the pad off the **FRONT** edge (`pad_y = -8`, `pad_x = 20..180`):
-  `CR-Touch toolhead_y = -8 - (-40.5) = +32.5 mm` -> **Easily reachable without modifying X!**
-- If your bed is `235x235` and printable area is `220x220`, you can also mount a
-  slim bracket along the **left edge outside the 220x220 print area** if X can reach
-  slightly negative (`position_min: -12`).
+> Tip: Mount the pad on the side **toward** which your probe is offset relative to
+> the nozzle!
+> - If your probe is to the **left** (`x_offset < 0`), mounting off the **left** or **front/back** edge is easiest (`pad_x - x_offset` moves right into the bed area).
+> - If your probe is to the **right** (`x_offset > 0`), mounting off the **right** edge is easiest (`pad_x - x_offset` moves left into the bed area).
 
-> Always verify **both** `(pad_x, pad_y)` and `(pad_x - x_offset, pad_y - y_offset)`
-> are inside your `[stepper_x]` and `[stepper_y]` `position_min` / `position_max`
-> and physically clear of the bed clips, gantry upright, and belt tensioners!
+### Worked Example: Ender 3 V2 + Sprite Pro + CR-Touch
+
+With a Sprite Pro and CR-Touch (`x_offset ≈ -31.8 mm`, `y_offset ≈ -40.5 mm`):
+- **Right edge (`pad_x = 240`):** `probe_toolhead_x = 240 - (-31.8) = 271.8 mm` (exceeds stock X travel).
+- **Left edge (`pad_x = -10`, with X endstop/min shifted):** `probe_toolhead_x = -10 - (-31.8) = +21.8 mm` (easily reachable).
+- **Front edge (`pad_y = -8`, `pad_x = 20..180`):** `probe_toolhead_y = -8 - (-40.5) = +32.5 mm` (easily reachable without changing X travel).
 
 ---
 
-## 2. Mount to Y-Carriage / Bed Frame vs. Static Frame
+## 2. Bed Sub-Frame vs. Static Frame Mounting
 
-- **Preferred: Mount to the Y-carriage / bed sub-frame** (if you use rigid spacers)
-  OR **mount solidly to the printer frame (2040/4040 extrusion)**!
-- **Why?** Notice our Z-offset formula:
+- Mount solidly to either the **printer frame** or a **rigid bed sub-frame** (avoid soft bed-leveling springs if the pad could tilt under nozzle load).
+- Notice our Z-offset equation:
   ```text
   measured_z_offset = probe_raw_z - nozzle_z - deflection_offset
   ```
-  Because BOTH the nozzle and the CR-Touch probe the **same loadcell pad** within
-  seconds of each other, the **absolute height of the pad cancels out**!
-  Even if the pad sits 2 mm higher or 2 mm lower than the build plate, the measured
-  `z_offset` between the CR-Touch trigger and the nozzle tip remains exact.
-- **Keep the pad rigid!** Avoid mounting on soft springs where the pad could tilt
-  under the 75g nozzle tap vs 3g CR-Touch tap.
+  Because both sensors probe the **same pad** back-to-back, the **absolute height of the pad cancels out** — the pad does not need to sit flush with the build plate!
 
 ---
 
-## 3. Strike Plate & Nozzle Cleanliness
+## 3. Strike Plate, Temperature & Safety Clearances
 
-1. **Flat Strike Plate:** Fasten a small, flat, rigid metal pad (e.g., 12–15 mm
-   aluminum or stainless washer/plate) to the load cell cantilever. Both the nozzle
-   tip and the CR-Touch plastic pin need a flat, non-compressible surface at the
-   same Z height.
-2. **Pre-heat to ~150°C (`PROBE_TEMP = 150`):**
-   - The **K1 Ceramic hotend** heats fast and can ooze at 200–220°C.
-   - Probing at **150°C** softens cold filament on the nozzle tip so it yields
-     without denting the pad, while preventing fresh molten ooze from creating a
-     false offset.
-   - Adding a silicone nozzle brush before `AUTO_BEANZ_CALIBRATE` makes results
-     even more repeatable (`<= 0.01 mm` spread).
-3. **Set `approach_z` & `safe_z` safely:**
-   - Measure the approximate Z height of the top of your strike plate after `G28`.
-   - Set `approach_z` at least **3–5 mm higher** than the strike plate, and
-     `safe_z >= approach_z`.
+1. **Flat Strike Plate:** Fasten a small, flat, rigid metal pad (e.g., 12–15 mm aluminum or stainless plate/washer) to the load cell. Both the nozzle tip and your bed probe pin/sensor need a consistent flat target surface.
+2. **Pre-heat to ~150°C (`PROBE_TEMP = 150`):** Softens residual filament on the nozzle tip without causing molten ooze (especially important on fast-heating ceramic hotends). Adding a silicone nozzle wipe before `AUTO_BEANZ_CALIBRATE` improves repeatability even further.
+3. **Set `approach_z` & `safe_z` safely:** Measure the approximate Z height of the top of your strike plate after `G28`. Set `approach_z` at least **3–5 mm higher** than the strike plate, and `safe_z >= approach_z`.
