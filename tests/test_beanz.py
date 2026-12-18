@@ -372,7 +372,7 @@ class TestBeanz(unittest.TestCase):
 
         plugin.cmd_BEANZ_CALIBRATE(FakeGCodeCommand())
 
-        # Sequence: G28 -> prep_gcode -> primary_probe -> loadcell -> end_gcode -> SET_GCODE_OFFSET -> G28 Z
+        # Sequence: G28 -> prep_gcode -> primary_probe -> loadcell -> end_gcode -> SET_GCODE_OFFSET -> G28
         self.assertEqual(
             log,
             [
@@ -382,7 +382,7 @@ class TestBeanz(unittest.TestCase):
                 ("loadcell", (-10.0, 110.0)),
                 ("template", "end_gcode", "RETRACT_SERVO"),
                 ("gcode", "SET_GCODE_OFFSET Z=-0.45000"),
-                ("gcode", "G28 Z"),
+                ("gcode", "G28"),
             ],
         )
         self.assertEqual(primary.calls[0]["samples"], 3)
@@ -440,7 +440,7 @@ class TestBeanz(unittest.TestCase):
         self.assertAlmostEqual(plugin.last_result["measured_z_offset"], 2.47, places=5)
         self.assertAlmostEqual(plugin.last_result["gcode_z_offset"], -0.47, places=5)
         self.assertEqual(named_primary.speeds, [1.5, 1.5, 1.5])
-        self.assertNotIn(("gcode", "G28 Z"), log)
+        self.assertEqual(log.count(("gcode", "G28")), 0)
         self.assertIn("BEANZ_CALIBRATE", plugin.gcode.commands)
         self.assertIn("AUTO_BEANZ_CALIBRATE", plugin.gcode.commands)
         self.assertIn("BEANZ_STATUS", plugin.gcode.commands)

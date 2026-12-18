@@ -620,7 +620,7 @@ class Beanz:
         )
 
         if self.home_after_measurement:
-            self.gcode.run_script_from_command("G28 Z")
+            self.gcode.run_script_from_command("G28")
 
     cmd_BEANZ_STATUS_help = "Report Beanz configuration and last calibration result"
 

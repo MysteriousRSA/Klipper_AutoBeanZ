@@ -16,7 +16,7 @@ A minimal **Klipper / Kalico plugin** for automatic Z-offset calibration on any 
    measured_z_offset = probe_raw_z - nozzle_z
    gcode_z_offset    = configured_probe_z_offset - measured_z_offset
    ```
-   Executes `SET_GCODE_OFFSET Z=<gcode_z_offset>`, then optionally runs `G28 Z` if `home_after_measurement: True`.
+   Executes `SET_GCODE_OFFSET Z=<gcode_z_offset>`, then optionally runs `G28` if `home_after_measurement: True`.
 
 ---
 
@@ -52,7 +52,7 @@ primary_probe:                 # Name of primary probe (blank = Klipper default)
 loadcell:                      # Name of loadcell (blank = Klipper/Kalico default)
 probe_speed: 1.0               # Z speed while probing (mm/s)
 probe_samples: 3               # Number of runs per sensor (median is used)
-home_after_measurement: False  # Re-home Z (G28 Z) after applying the new offset
+home_after_measurement: False  # Re-home (G28) after applying the new offset
 
 sensor_x: 0.0                  # X coordinate of the off-bed loadcell
 sensor_y: 0.0                  # Y coordinate of the off-bed loadcell
