@@ -79,6 +79,55 @@ end_gcode:
 
 ---
 
+## Complete Example (`beanz.cfg` with Standard `[bltouch]` & `[load_cell]`)
+
+In `printer.cfg`, you already have your standard `[bltouch]` and `[load_cell]` configured and calibrated separately:
+
+```ini
+# printer.cfg
+[bltouch]
+sensor_pin: ^PC5
+control_pin: PB0
+x_offset: -31.8
+y_offset: -40.5
+z_offset: 2.000                # Calibrated via PROBE_CALIBRATE
+
+[load_cell]
+sensor_type: hx711
+sclk_pin: PB1
+dout_pin: ^PC4
+counts_per_gram: 131.75        # Calibrated via LOAD_CELL_CALIBRATE
+reference_tare_counts: 537140  # Calibrated via LOAD_CELL_CALIBRATE
+
+[include beanz/beanz.cfg]
+```
+
+And your filled-in `beanz/beanz.cfg` looks like this:
+
+```ini
+# <printer_data>/config/beanz/beanz.cfg
+[beanz]
+primary_probe: bltouch
+loadcell: load_cell
+probe_speed: 1.0
+probe_samples: 3
+home_after_measurement: False
+
+sensor_x: -10.0
+sensor_y: 110.0
+travel_speed: 120.0
+safe_z: 10.0
+
+prep_gcode:
+    M109 S150
+
+end_gcode:
+```
+
+> **Kalico / SimpleAF alternative:** If you configured `[load_cell_probe]` with `register_as_probe: False` instead of `[load_cell]`, set `loadcell: load_cell_probe` in `beanz/beanz.cfg`.
+
+---
+
 ## G-Code Commands
 
 | Command | Description |
