@@ -56,10 +56,10 @@ If your Klipper/Moonraker paths are non-standard, pass them explicitly:
 ./install.sh -k /path/to/klipper -m /path/to/moonraker.conf -c /path/to/config
 ```
 
-Then include the config in your `printer.cfg`:
+Then include the primary config file from `printer.cfg` (the installer creates a dedicated `auto_beanz/` folder inside your Klipper `config/` directory for all plugin configs):
 
 ```ini
-[include auto_beanz.cfg]
+[include auto_beanz/auto_beanz.cfg]
 ```
 
 > **MCU Firmware Note (`[load_cell]`):** If using an HX711/HX717 ADC, ensure your MCU Klipper firmware was compiled with load cell / HX71x support enabled (`WANT_HX71X=y` in `make menuconfig` -> *Optional features*, enabled by default in modern Klipper/Kalico).
@@ -77,10 +77,10 @@ Then include the config in your `printer.cfg`:
    LOAD_CELL_CALIBRATE LOAD_CELL=auto_beanz_cell
    SAVE_CONFIG
    ```
-3. **Measure `pad_xy_position`**
-   - Jog the nozzle over the center of your off-bed strike plate and record `X, Y`.
+3. **Configure `pad_xy_position` & Speeds in `auto_beanz/auto_beanz.cfg`**
+   - Jog the nozzle over your off-bed strike plate and set one or more `X, Y` probe points in `pad_xy_position`.
    - Verify your primary bed probe can also reach `(pad_x - probe.x_offset, pad_y - probe.y_offset)` within `stepper_x` / `stepper_y` limits and clear of frame/gantry hardware.
-   - Update `pad_xy_position`, `approach_z` (must be **above** the pad surface!), and `safe_z` in `auto_beanz.cfg`.
+   - Tune `travel_speed`, `z_hop_speed`, `probing_speed`, `second_probing_speed`, `pullback_speed`, `pullback_dist`, `approach_z` (must be **above** the pad surface!), and `safe_z` in `auto_beanz/auto_beanz.cfg`.
 4. **Test Individual Probes**
    ```gcode
    G28
@@ -90,9 +90,9 @@ Then include the config in your `printer.cfg`:
    ```
 5. **Tune `deflection_offset` Once**
    - Run `AUTO_BEANZ_CALIBRATE` (with `APPLY=1`), print a first-layer test, and baby-step Z until squish is ideal.
-   - Adjust `deflection_offset` in `auto_beanz.cfg` (increasing `deflection_offset` moves the nozzle **further** from the bed).
+   - Adjust `deflection_offset` in `auto_beanz/auto_beanz.cfg` (increasing `deflection_offset` moves the nozzle **further** from the bed).
 6. **Add to `START_PRINT`**
-   - See [config/macros_start_print.cfg](config/macros_start_print.cfg). Probing at ~150°C with a clean nozzle before `BED_MESH_CALIBRATE` prevents filament ooze from skewing the offset.
+   - See [config/auto_beanz/macros_start_print.cfg](config/auto_beanz/macros_start_print.cfg) (also copied to `auto_beanz/macros_start_print.cfg`). Probing at ~150°C with a clean nozzle before `BED_MESH_CALIBRATE` prevents filament ooze from skewing the offset.
 
 ---
 

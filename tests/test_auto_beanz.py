@@ -141,13 +141,20 @@ class FakeLoadCell:
         self.tared += 1
         self.tare_offset = 0.0
 
+    def _surface_z(self, x, y):
+        if callable(self.pad_surface_z):
+            return self.pad_surface_z(x, y)
+        return self.pad_surface_z
+
     def _current_force(self):
         x, y, z, _ = self.toolhead.get_position()
-        if abs(x - self.pad_xy[0]) > 8.0 or abs(y - self.pad_xy[1]) > 8.0:
-            return 0.0
-        if z >= self.pad_surface_z:
+        if not callable(self.pad_surface_z):
+            if abs(x - self.pad_xy[0]) > 8.0 or abs(y - self.pad_xy[1]) > 8.0:
+                return 0.0
+        surface_z = self._surface_z(x, y)
+        if z >= surface_z:
             return self.noise
-        compression = self.pad_surface_z - z
+        compression = surface_z - z
         return compression * self.stiffness + self.noise
 
     def get_status(self, eventtime):
@@ -193,6 +200,10 @@ class FakeBLTouchModern:
         return (self.x_offset, self.y_offset, self.z_offset)
 
     def _compute_trigger_z(self):
+        if callable(self.pad_surface_z):
+            px = self.toolhead.pos[0] + self.x_offset
+            py = self.toolhead.pos[1] + self.y_offset
+            return self.pad_surface_z(px, py) + self.true_z_offset
         return self.pad_surface_z + self.true_z_offset
 
     def start_probe_session(self, gcmd):
@@ -533,6 +544,29 @@ class TestAutoBeanZ(unittest.TestCase):
         self.assertTrue(any("probe_raw_z=3.70000" in m for m in gcmd_new.messages))
         self.assertIn("AUTO_BEANZ_PROBE_BED_PROBE", plugin.gcode.commands)
         self.assertIn("AUTO_BEANZ_PROBE_CRTOUCH", plugin.gcode.commands)
+
+    def test_multipoint_tilted_pad_and_pullback_speed(self):
+        # Tilted pad: Z varies linearly with X and Y across two probe points
+        tilted_z = lambda x, y: 1.0 + 0.05 * (x + 10.0) + 0.02 * (y - 110.0)
+        printer, toolhead, _, _, plugin = self._build_env(
+            pad_surface_z=tilted_z,
+            cfg_z_offset=2.00,
+            true_z_offset=2.45,
+            extra_cfg={
+                "pad_xy_position": "\n    -10.0, 110.0\n    -6.0, 114.0",
+                "pullback_speed": 4.25,
+                "pullback_dist": 1.25,
+                "zero_force_extrapolation": True,
+                "samples": 2,
+            },
+        )
+        plugin.cmd_AUTO_BEANZ_CALIBRATE(FakeGCodeCommand())
+
+        self.assertEqual(len(plugin.last_result["points"]), 2)
+        self.assertAlmostEqual(plugin.last_result["measured_z_offset"], 2.45, delta=0.015)
+        self.assertAlmostEqual(plugin.last_result["gcode_z_offset"], -0.45, delta=0.015)
+        pullback_moves = [m for m in toolhead.moves if m[1] == 4.25]
+        self.assertGreater(len(pullback_moves), 0)
 
     def test_force_safety_limit_abort(self):
         _, _, load_cell, _, plugin = self._build_env(

@@ -6,7 +6,7 @@ set -eu
 
 REPO_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 PLUGIN_SRC="${REPO_DIR}/klippy/extras/auto_beanz.py"
-CFG_SRC="${REPO_DIR}/config/auto_beanz.cfg"
+CFG_DIR_SRC="${REPO_DIR}/config/auto_beanz"
 
 KLIPPER_DIR=""
 CONFIG_DIR=""
@@ -88,14 +88,22 @@ install_sample_config() {
     if [ "$UNINSTALL" -eq 1 ] || [ -z "$CONFIG_DIR" ] || [ ! -d "$CONFIG_DIR" ]; then
         return 0
     fi
-    dest_cfg="${CONFIG_DIR}/auto_beanz.cfg"
-    if [ ! -f "$dest_cfg" ]; then
-        cp "$CFG_SRC" "$dest_cfg"
-        echo "Copied template config to ${dest_cfg}"
-        echo "Remember to add '[include auto_beanz.cfg]' to your printer.cfg!"
-    else
-        echo "Existing ${dest_cfg} found; leaving untouched."
-    fi
+    dest_dir="${CONFIG_DIR}/auto_beanz"
+    mkdir -p "$dest_dir"
+
+    for src_file in "${CFG_DIR_SRC}"/*.cfg; do
+        [ -f "$src_file" ] || continue
+        base_name="$(basename "$src_file")"
+        dest_file="${dest_dir}/${base_name}"
+        if [ ! -f "$dest_file" ]; then
+            cp "$src_file" "$dest_file"
+            echo "Copied ${base_name} to ${dest_file}"
+        else
+            echo "Existing ${dest_file} found; leaving untouched."
+        fi
+    done
+    echo "Config folder ready: ${dest_dir}"
+    echo "Add '[include auto_beanz/auto_beanz.cfg]' to your printer.cfg!"
 }
 
 add_moonraker_update_manager() {
