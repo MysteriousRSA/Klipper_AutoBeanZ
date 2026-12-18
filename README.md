@@ -79,7 +79,11 @@ end_gcode:
 
 ---
 
-## Complete Example (`beanz.cfg` with Standard `[bltouch]` & `[load_cell]`)
+## Complete Example (**FOR REFERENCE ONLY — DO NOT USE AS-IS**)
+
+> [!WARNING]
+> **THIS IS AN EXAMPLE ONLY — DO NOT COPY AND USE THIS CONFIG AS-IS!**
+> Pin assignments, `x_offset`/`y_offset`, `z_offset`, `counts_per_gram`, `sensor_x`/`sensor_y`, and `safe_z` are hardware-specific. Using example values on your machine without verifying and calibrating them for your own printer **may crash the toolhead or probe and cause hardware damage**.
 
 In `printer.cfg`, you already have your standard `[bltouch]` and `[load_cell]` configured and calibrated separately:
 
@@ -163,6 +167,12 @@ gcode:
 
 - [docs/HARDWARE_MOUNTING.md](docs/HARDWARE_MOUNTING.md) — Off-bed mounting geometry & reachability (with Ender 3 V2 + Sprite Pro + CR-Touch example)
 - [docs/WIRING_FLY_E3_ULTRA.md](docs/WIRING_FLY_E3_ULTRA.md) — Example board wiring (Mellow Fly E3 Pro Ultra + Ender 3 V3 KE strain gauge PCB + Nebula Pad / SimpleAF)
+
+---
+
+## Disclaimer
+
+This software and documentation are provided **"AS IS"**, without warranty of any kind. By installing or running **Klipper AutoBeanZ**, you accept full responsibility for verifying your wiring, coordinates, travel limits, and calibration values before commanding printer motion. **The author and contributors are in no way responsible for any damage caused to your printer or property, or for any impact on the user's mental or physical health.**
 
 ---
 
