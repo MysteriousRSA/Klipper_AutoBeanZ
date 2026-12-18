@@ -4,6 +4,16 @@ A minimal **Klipper / Kalico plugin** for automatic Z-offset calibration on any 
 
 ---
 
+## Prerequisites (Before Installation)
+
+Before installing and configuring **Klipper AutoBeanZ**, make sure your printer meets these three requirements:
+
+1. **Correctly calibrated probe X and Y offsets:** Your primary bed probe (`[probe]` / `[bltouch]`) must have accurate `x_offset` and `y_offset` values configured so the plugin can position the probe over the exact same physical point as the nozzle. Follow the official Klipper guide: [Calibrating Probe X and Y Offsets (Klipper Docs)](https://www.klipper3d.org/Probe_Calibrate.html#calibrating-probe-x-and-y-offsets).
+2. **A calibrated load cell:** Your off-bed load cell (`[load_cell_probe]` with `register_as_probe: False` in Kalico/SimpleAF, or `[load_cell]`) must already be wired, verified with `LOAD_CELL_DIAGNOSTIC`, and calibrated (`counts_per_gram` & `reference_tare_counts` saved via `LOAD_CELL_CALIBRATE`). Follow the official Klipper guide: [Load Cells Setup & Calibration (Klipper Docs)](https://www.klipper3d.org/Load_Cell.html) (or [Kalico Load Cell Docs](https://docs.kalico.gg/Load_Cell.html)).
+3. **Physical travel clearance off the build plate:** Your printer must have enough motion travel so **both** the nozzle at `(sensor_x, sensor_y)` **and** the primary probe at `(sensor_x - probe.x_offset, sensor_y - probe.y_offset)` can reach the same safe off-bed loadcell point inside your `[stepper_x]` / `[stepper_y]` `position_min` and `position_max` limits without colliding with frame hardware. See [docs/HARDWARE_MOUNTING.md](docs/HARDWARE_MOUNTING.md).
+
+---
+
 ## Sequence (`BEANZ_CALIBRATE`)
 
 1. **Home the printer** (`G28` if X/Y/Z are not already homed).
