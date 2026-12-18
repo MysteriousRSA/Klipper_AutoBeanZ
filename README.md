@@ -58,14 +58,14 @@ Your primary probe and loadcell must already be configured and calibrated separa
 
 ```ini
 [beanz]
-primary_probe:                 # Name of primary probe (blank = Klipper default)
-loadcell:                      # Name of loadcell (blank = Klipper/Kalico default)
+primary_probe: probe           # REQUIRED: e.g. probe, bltouch, or named probe
+loadcell: load_cell_probe      # REQUIRED: e.g. load_cell_probe or load_cell
 probe_speed: 1.0               # Z speed while probing (mm/s)
 probe_samples: 3               # Number of runs per sensor (median is used)
 home_after_measurement: False  # Re-home (G28) after applying the new offset
 
-sensor_x: 0.0                  # X coordinate of the off-bed loadcell
-sensor_y: 0.0                  # Y coordinate of the off-bed loadcell
+sensor_x: -10.0                # REQUIRED: X coordinate of the off-bed loadcell
+sensor_y: 110.0                # REQUIRED: Y coordinate of the off-bed loadcell
 travel_speed: 120.0            # XY travel speed to the sensor coordinates (mm/s)
 safe_z: 10.0                   # Minimum Z height for safe XY travel (mm)
 
@@ -73,7 +73,9 @@ prep_gcode:
 end_gcode:
 ```
 
-> Note: INI config sections cannot have two keys both named `speed`, so Z probing speed is `probe_speed` and XY travel speed is `travel_speed`.
+> **Note:** `primary_probe`, `loadcell`, `sensor_x`, and `sensor_y` are all **required**. `[beanz]` refuses to load if any of them are blank or missing. INI config sections cannot have two keys both named `speed`, so Z probing speed is `probe_speed` and XY travel speed is `travel_speed`.
+>
+> **Note on `home_after_measurement: True`:** Standard Klipper `G28` preserves `SET_GCODE_OFFSET`, but if your `[homing_override]` macro explicitly calls `SET_GCODE_OFFSET Z=0`, disable that line or keep `home_after_measurement: False`.
 
 ---
 
@@ -81,7 +83,7 @@ end_gcode:
 
 | Command | Description |
 | --- | --- |
-| `BEANZ_CALIBRATE [SAMPLES=n]` | Run the full sequence and apply `SET_GCODE_OFFSET Z=...` |
+| `BEANZ_CALIBRATE [SAMPLES=n] [APPLY=0\|1]` | Run the full sequence and apply `SET_GCODE_OFFSET Z=...` (pass `APPLY=0` for a dry run) |
 | `BEANZ_STATUS` | Show sensor coordinates, configured probe offset, and last calibration result |
 
 (`AUTO_BEANZ_CALIBRATE` is also registered as an alias for `BEANZ_CALIBRATE`.)

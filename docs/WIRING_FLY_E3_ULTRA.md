@@ -52,22 +52,46 @@ port (`PC4`) is completely free!
 
 ---
 
-## 3. Recommended Klipper Wiring Example
+## 3. Recommended Kalico / Klipper Config Example
+
+### Kalico / SimpleAF (`[load_cell_probe]` + `[beanz]`)
 
 ```ini
-[load_cell auto_beanz_cell]
+[load_cell_probe]
+register_as_probe: False
+sensor_type: hx711
+sclk_pin: PB1
+dout_pin: ^PC4
+gain: A-128
+trigger_force: 75
+force_safety_limit: 2000
+pullback_speed: 0.5
+pullback_distance: 0.5
+tap_classifier: tap_quality
+z_offset: 0.0
+```
+
+Then in `beanz/beanz.cfg`:
+
+```ini
+[beanz]
+primary_probe: bltouch
+loadcell: load_cell_probe
+sensor_x: -10.0
+sensor_y: 110.0
+```
+
+### Mainline Klipper Fallback (`[load_cell]` + `[beanz]`)
+
+```ini
+[load_cell]
 sensor_type: hx711
 sclk_pin: PB1
 dout_pin: ^PC4
 gain: A-128
 ```
 
-If using a digital comparator output PCB instead of HX711:
-
-```ini
-[auto_beanz]
-trigger_pin: ^PC4
-```
+Then set `loadcell: load_cell` in `beanz/beanz.cfg`.
 
 ---
 
@@ -75,5 +99,5 @@ trigger_pin: ^PC4
 
 If `LOAD_CELL_DIAGNOSTIC` reports `Unknown sensor_type 'hx711'` or MCU missing
 `hx71x` command:
-1. Check that your Nebula Pad SimpleAF Klipper version includes `hx71x.py` and `load_cell.py` in `/usr/data/klipper/klippy/extras/`.
+1. Check that your Nebula Pad SimpleAF Klipper/Kalico version includes `hx71x.py` and `load_cell` in `/usr/data/klipper/klippy/extras/`.
 2. Recompile & flash Klipper firmware for the Mellow Fly E3 Pro Ultra (`STM32H723`, `128KiB bootloader`, `25MHz crystal`) with `Support HX711/HX717` enabled (`WANT_HX71X=y`).

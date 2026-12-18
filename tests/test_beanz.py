@@ -141,21 +141,23 @@ class FakeToolhead:
 
 
 class FakeProbeSession:
-    def __init__(self, probe, z_value):
+    def __init__(self, probe):
         self.probe = probe
-        self.z_value = z_value
         self.results = []
+        self.ended = False
 
     def run_probe(self, gcmd):
         pos = self.probe.toolhead.pos
+        z_val = self.probe.sample_zs[self.probe.idx % len(self.probe.sample_zs)]
+        self.probe.idx += 1
         self.results.append(
             ProbeResult(
                 bed_x=pos[0] + self.probe.x_offset,
                 bed_y=pos[1] + self.probe.y_offset,
-                bed_z=self.z_value - self.probe.z_offset,
+                bed_z=z_val - self.probe.z_offset,
                 test_x=pos[0],
                 test_y=pos[1],
-                test_z=self.z_value,
+                test_z=z_val,
             )
         )
 
@@ -163,7 +165,7 @@ class FakeProbeSession:
         return list(self.results)
 
     def end_probe_session(self):
-        pass
+        self.ended = True
 
 
 class FakeKlipperSessionProbe:
@@ -176,17 +178,17 @@ class FakeKlipperSessionProbe:
         self.event_log = event_log
         self.idx = 0
         self.speeds = []
+        self.sessions = 0
 
     def get_offsets(self):
         return (self.x_offset, self.y_offset, self.z_offset)
 
     def start_probe_session(self, gcmd):
+        self.sessions += 1
         self.speeds.append(gcmd.get_float("PROBE_SPEED", 1.0))
         pos = self.toolhead.get_position()
         self.event_log.append(("primary_probe", (round(pos[0], 2), round(pos[1], 2))))
-        z_val = self.sample_zs[self.idx % len(self.sample_zs)]
-        self.idx += 1
-        return FakeProbeSession(self, z_val)
+        return FakeProbeSession(self)
 
 
 class FakeKalicoProbe:
@@ -354,8 +356,8 @@ class TestBeanz(unittest.TestCase):
             printer,
             "beanz",
             {
-                "primary_probe": "",
-                "loadcell": "",
+                "primary_probe": "probe",
+                "loadcell": "load_cell_probe",
                 "probe_speed": 1.0,
                 "probe_samples": 3,
                 "home_after_measurement": True,
@@ -439,7 +441,8 @@ class TestBeanz(unittest.TestCase):
         self.assertAlmostEqual(plugin.last_result["probe_raw_z"], 3.72, places=5)
         self.assertAlmostEqual(plugin.last_result["measured_z_offset"], 2.47, places=5)
         self.assertAlmostEqual(plugin.last_result["gcode_z_offset"], -0.47, places=5)
-        self.assertEqual(named_primary.speeds, [1.5, 1.5, 1.5])
+        self.assertEqual(named_primary.sessions, 1)
+        self.assertEqual(named_primary.speeds, [1.5])
         self.assertEqual(log.count(("gcode", "G28")), 0)
         self.assertIn("BEANZ_CALIBRATE", plugin.gcode.commands)
         self.assertIn("AUTO_BEANZ_CALIBRATE", plugin.gcode.commands)
@@ -462,6 +465,8 @@ class TestBeanz(unittest.TestCase):
             printer,
             "beanz",
             {
+                "primary_probe": "bltouch",
+                "loadcell": "load_cell",
                 "probe_speed": 1.0,
                 "probe_samples": 3,
                 "home_after_measurement": False,
@@ -474,8 +479,28 @@ class TestBeanz(unittest.TestCase):
         plugin = beanz.load_config(cfg)
         printer.connect()
 
-        plugin.cmd_BEANZ_CALIBRATE(FakeGCodeCommand())
+        # Dry run (APPLY=0) calculates result without running SET_GCODE_OFFSET
+        plugin.cmd_BEANZ_CALIBRATE(FakeGCodeCommand({"APPLY": 0}))
         self.assertAlmostEqual(plugin.last_result["nozzle_z"], 1.24, delta=0.025)
+        self.assertEqual(printer.objects["gcode"].scripts, [])
+
+    def test_requires_probes_and_coordinates(self):
+        base = {
+            "primary_probe": "probe",
+            "loadcell": "load_cell",
+            "sensor_x": -10.0,
+            "sensor_y": 110.0,
+        }
+        for missing_key in ("primary_probe", "loadcell", "sensor_x", "sensor_y"):
+            for bad_val in (None, "", "   "):
+                printer = FakePrinter()
+                vals = dict(base)
+                if bad_val is None:
+                    vals.pop(missing_key)
+                else:
+                    vals[missing_key] = bad_val
+                with self.assertRaises(ConfigError, msg="%s=%r" % (missing_key, bad_val)):
+                    beanz.load_config(FakeConfig(printer, "beanz", vals))
 
     def test_out_of_bounds_abort(self):
         kin = FakeKinematics(homed="xyz")
@@ -491,6 +516,8 @@ class TestBeanz(unittest.TestCase):
             printer,
             "beanz",
             {
+                "primary_probe": "probe",
+                "loadcell": "load_cell",
                 "sensor_x": 240.0,  # 240 - (-31.8) = 271.8 > 245 max
                 "sensor_y": 110.0,
             },

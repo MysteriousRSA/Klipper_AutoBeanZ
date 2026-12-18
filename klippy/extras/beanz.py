@@ -147,9 +147,11 @@ class Beanz:
         self.gcode = self.printer.lookup_object("gcode")
         self.name = config.get_name()
 
-        # Probe & loadcell identifiers (blank = Klipper/Kalico default)
-        self.primary_probe_name = self._get_optional_str(config, "primary_probe")
-        self.loadcell_name = self._get_optional_str(config, "loadcell")
+        # Required probe, loadcell, and off-bed sensor coordinates
+        self.primary_probe_name = self._require_str(config, "primary_probe")
+        self.loadcell_name = self._require_str(config, "loadcell")
+        self.sensor_x = self._require_float(config, "sensor_x")
+        self.sensor_y = self._require_float(config, "sensor_y")
 
         # Z probing speed, sample count (median), and post-measure homing
         self.probe_speed = config.getfloat("probe_speed", 1.0, above=0.0)
@@ -158,9 +160,7 @@ class Beanz:
             "home_after_measurement", False
         )
 
-        # Off-bed loadcell XY coordinates, travel speed, and safe travel Z
-        self.sensor_x = config.getfloat("sensor_x")
-        self.sensor_y = config.getfloat("sensor_y")
+        # Travel speed and safe travel Z
         self.travel_speed = config.getfloat("travel_speed", 120.0, above=0.0)
         self.safe_z = config.getfloat("safe_z", 10.0, above=0.0)
 
@@ -181,12 +181,22 @@ class Beanz:
         self._register_commands()
 
     @staticmethod
-    def _get_optional_str(config, option):
+    def _require_str(config, option):
         val = config.get(option, None)
-        if val is None:
-            return None
-        stripped = str(val).strip()
-        return stripped if stripped else None
+        if val is None or not str(val).strip():
+            raise config.error(
+                "beanz: '%s' must be specified (cannot be blank)" % (option,)
+            )
+        return str(val).strip()
+
+    @staticmethod
+    def _require_float(config, option):
+        val = config.get(option, None)
+        if val is None or not str(val).strip():
+            raise config.error(
+                "beanz: '%s' must be specified (cannot be blank)" % (option,)
+            )
+        return config.getfloat(option)
 
     def _handle_connect(self):
         self.toolhead = self.printer.lookup_object("toolhead")
@@ -217,91 +227,60 @@ class Beanz:
 
     def _resolve_primary_probe(self):
         probe_list = self._get_probe_list()
-        if self.primary_probe_name:
-            if probe_list is not None and hasattr(probe_list, "get_probe"):
-                found = probe_list.get_probe(self.primary_probe_name)
-                if found is not None:
-                    return found
-            for cand in (
-                self.primary_probe_name,
-                "probe " + self.primary_probe_name,
-            ):
-                found = self._unwrap_probe(
-                    self.printer.lookup_object(cand, None)
-                )
-                if found is not None:
-                    return found
-            raise self.printer.config_error(
-                "beanz: primary_probe '%s' not found"
-                % (self.primary_probe_name,)
+        if probe_list is not None and hasattr(probe_list, "get_probe"):
+            found = probe_list.get_probe(self.primary_probe_name)
+            if found is not None:
+                return found
+        for cand in (
+            self.primary_probe_name,
+            "probe " + self.primary_probe_name,
+        ):
+            found = self._unwrap_probe(
+                self.printer.lookup_object(cand, None)
             )
-
-        if probe_list is not None and hasattr(probe_list, "get_default_probe"):
-            default_probe = probe_list.get_default_probe()
-            if default_probe is not None:
-                return default_probe
-        probe_obj = self.printer.lookup_object("probe", None)
-        if probe_obj is None:
-            raise self.printer.config_error(
-                "beanz: requires a configured primary probe ([probe] or [bltouch])"
-            )
-        return probe_obj
+            if found is not None:
+                return found
+        if self.primary_probe_name.lower() == "bltouch":
+            probe_obj = self.printer.lookup_object("probe", None)
+            if probe_obj is not None:
+                return probe_obj
+        raise self.printer.config_error(
+            "beanz: primary_probe '%s' not found"
+            % (self.primary_probe_name,)
+        )
 
     def _resolve_loadcell(self):
         probe_list = self._get_probe_list()
 
-        if self.loadcell_name:
-            # 1) Check ProbeList / named [load_cell_probe ...]
-            if probe_list is not None and hasattr(probe_list, "get_probe"):
-                short = self.loadcell_name.split(" ")[-1]
-                for cand in (self.loadcell_name, short):
-                    found = probe_list.get_probe(cand)
-                    if found is not None:
-                        self.loadcell_probe = found
-                        return
-            for cand in (
-                self.loadcell_name,
-                "load_cell_probe " + self.loadcell_name,
-            ):
-                found = self._unwrap_probe(
-                    self.printer.lookup_object(cand, None)
-                )
+        # 1) Check ProbeList / named [load_cell_probe ...]
+        if probe_list is not None and hasattr(probe_list, "get_probe"):
+            short = self.loadcell_name.split(" ")[-1]
+            for cand in (self.loadcell_name, short):
+                found = probe_list.get_probe(cand)
                 if found is not None:
                     self.loadcell_probe = found
                     return
-            # 2) Check standalone [load_cell ...]
-            for cand in (self.loadcell_name, "load_cell " + self.loadcell_name):
-                lc_obj = self.printer.lookup_object(cand, None)
-                if lc_obj is not None:
-                    self.loadcell_sensor = lc_obj
-                    self.loadcell_endstop = self._try_init_loadcell_endstop(lc_obj)
-                    return
-            raise self.printer.config_error(
-                "beanz: loadcell '%s' not found" % (self.loadcell_name,)
+        for cand in (
+            self.loadcell_name,
+            "load_cell_probe " + self.loadcell_name,
+        ):
+            found = self._unwrap_probe(
+                self.printer.lookup_object(cand, None)
             )
-
-        # Blank loadcell -> auto-detect Kalico/Klipper default [load_cell_probe] then [load_cell]
-        if probe_list is not None and hasattr(probe_list, "get_probe"):
-            found = probe_list.get_probe("load_cell_probe")
-            if found is not None and found is not self.primary_probe:
+            if found is not None:
                 self.loadcell_probe = found
                 return
 
-        lcp_obj = self._unwrap_probe(
-            self.printer.lookup_object("load_cell_probe", None)
-        )
-        if lcp_obj is not None and lcp_obj is not self.primary_probe:
-            self.loadcell_probe = lcp_obj
-            return
-
-        lc_obj = self.printer.lookup_object("load_cell", None)
-        if lc_obj is not None:
-            self.loadcell_sensor = lc_obj
-            self.loadcell_endstop = self._try_init_loadcell_endstop(lc_obj)
-            return
+        # 2) Check standalone [load_cell ...]
+        for cand in (self.loadcell_name, "load_cell " + self.loadcell_name):
+            lc_obj = self.printer.lookup_object(cand, None)
+            if lc_obj is not None:
+                self.loadcell_sensor = lc_obj
+                self.loadcell_endstop = self._try_init_loadcell_endstop(lc_obj)
+                return
 
         raise self.printer.config_error(
-            "beanz: no loadcell found; configure [load_cell_probe] or [load_cell]"
+            "beanz: loadcell '%s' not found" % (self.loadcell_name,)
         )
 
     def _try_init_loadcell_endstop(self, load_cell):
@@ -418,23 +397,22 @@ class Beanz:
     def _measure_with_klipper_probe(self, target_probe, gcmd, label, samples):
         if hasattr(target_probe, "start_probe_session"):
             vals = []
-            for idx in range(samples):
-                session = target_probe.start_probe_session(
-                    _ProbeGCodeProxy(gcmd, {"PROBE_SPEED": self.probe_speed})
-                )
-                try:
-                    session.run_probe(gcmd)
-                    epos = session.pull_probed_results()[0]
-                finally:
-                    session.end_probe_session()
-                z_val = float(epos.test_z if hasattr(epos, "test_z") else epos[2])
-                vals.append(z_val)
-                gcmd.respond_info(
-                    "beanz: %s sample %d/%d: z=%.5f"
-                    % (label, idx + 1, samples, z_val)
-                )
-                if idx + 1 < samples:
-                    self._move_safe_z()
+            proxy = _ProbeGCodeProxy(gcmd, {"PROBE_SPEED": self.probe_speed})
+            session = target_probe.start_probe_session(proxy)
+            try:
+                for idx in range(samples):
+                    session.run_probe(proxy)
+                    epos = session.pull_probed_results()[-1]
+                    z_val = float(
+                        epos.test_z if hasattr(epos, "test_z") else epos[2]
+                    )
+                    vals.append(z_val)
+                    gcmd.respond_info(
+                        "beanz: %s sample %d/%d: z=%.5f"
+                        % (label, idx + 1, samples, z_val)
+                    )
+            finally:
+                session.end_probe_session()
             return statistics.median(vals), vals
 
         if hasattr(target_probe, "run_probe"):
@@ -559,6 +537,18 @@ class Beanz:
 
     def cmd_BEANZ_CALIBRATE(self, gcmd):
         samples = gcmd.get_int("SAMPLES", self.probe_samples, minval=1)
+        apply_offset = bool(gcmd.get_int("APPLY", 1))
+
+        if (
+            not self.primary_probe_name
+            or not self.loadcell_name
+            or self.sensor_x is None
+            or self.sensor_y is None
+        ):
+            raise gcmd.error(
+                "beanz: primary_probe, loadcell, sensor_x, and sensor_y must "
+                "all be configured before running BEANZ_CALIBRATE"
+            )
 
         # 1. Home the printer
         self._ensure_homed()
@@ -615,9 +605,10 @@ class Beanz:
             )
         )
 
-        self.gcode.run_script_from_command(
-            "SET_GCODE_OFFSET Z=%.5f" % (gcode_z_offset,)
-        )
+        if apply_offset:
+            self.gcode.run_script_from_command(
+                "SET_GCODE_OFFSET Z=%.5f" % (gcode_z_offset,)
+            )
 
         if self.home_after_measurement:
             self.gcode.run_script_from_command("G28")
