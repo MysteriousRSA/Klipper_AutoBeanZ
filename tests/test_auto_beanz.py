@@ -62,29 +62,43 @@ class FakeGCodeCommand:
 
 
 class FakeGCode:
-    def __init__(self):
+    def __init__(self, event_log=None, kin=None):
         self.commands = {}
         self.scripts = []
+        self.event_log = event_log if event_log is not None else []
+        self.kin = kin
 
     def register_command(self, name, func, desc=None):
         self.commands[name] = func
 
     def run_script_from_command(self, script):
         self.scripts.append(script)
+        self.event_log.append(("gcode", script))
+        if script.strip().upper().startswith("G28") and self.kin is not None:
+            self.kin.homed = "xyz"
 
 
 class FakeTemplate:
-    def __init__(self, text=""):
+    def __init__(self, text="", event_log=None, name="clean"):
         self.text = text
         self.runs = 0
+        self.event_log = event_log
+        self.name = name
 
     def run_gcode_from_command(self):
         self.runs += 1
+        if self.event_log is not None and self.text:
+            self.event_log.append(("template", self.name, self.text))
 
 
 class FakeGCodeMacro:
+    def __init__(self, event_log=None):
+        self.event_log = event_log
+
     def load_template(self, config, option, default=""):
-        return FakeTemplate(config.get(option, default))
+        return FakeTemplate(
+            config.get(option, default), event_log=self.event_log, name=option
+        )
 
 
 class FakeKinematics:
@@ -243,6 +257,46 @@ class FakePins:
         obj = ("endstop", pin_type, pin_desc)
         self.endstops[pin_desc] = obj
         return obj
+
+
+class FakeKalicoLoadCellProbe:
+    """Mimics Kalico LoadCellPrinterProbe wrapping a PrinterProbe."""
+
+    class _InnerProbe:
+        def __init__(self, toolhead, pad_surface_z, event_log):
+            self.toolhead = toolhead
+            self.pad_surface_z = pad_surface_z
+            self.event_log = event_log
+            self.calls = []
+
+        def run_probe(self, gcmd):
+            pos = list(self.toolhead.get_position())
+            self.calls.append(
+                {
+                    "xy": (round(pos[0], 2), round(pos[1], 2)),
+                    "samples": gcmd.get_int("SAMPLES", 1),
+                    "probe_speed": gcmd.get_float("PROBE_SPEED", 2.0),
+                    "pullback_speed": gcmd.get_float("PULLBACK_SPEED", None),
+                    "pullback_distance": gcmd.get_float("PULLBACK_DISTANCE", None),
+                }
+            )
+            self.event_log.append(("load_cell_probe", (round(pos[0], 2), round(pos[1], 2))))
+            return [pos[0], pos[1], self.pad_surface_z]
+
+    def __init__(self, toolhead, pad_surface_z, event_log):
+        self._printer_probe = self._InnerProbe(toolhead, pad_surface_z, event_log)
+
+
+class FakeProbeList:
+    def __init__(self, default_probe, extra_probes=None):
+        self.default_probe = default_probe
+        self.extra_probes = extra_probes or {}
+
+    def get_default_probe(self):
+        return self.default_probe
+
+    def get_probe(self, name):
+        return self.extra_probes.get(name)
 
 
 class FakeExtruder:
@@ -512,9 +566,86 @@ class TestAutoBeanZ(unittest.TestCase):
         self.assertEqual(printer.objects["gcode"].scripts, [])
 
     def test_unhomed_abort(self):
-        _, _, _, _, plugin = self._build_env(homed="xy")
+        _, _, _, _, plugin = self._build_env(
+            homed="xy", extra_cfg={"home_mode": "never"}
+        )
         with self.assertRaises(CommandError):
             plugin.cmd_AUTO_BEANZ_CALIBRATE(FakeGCodeCommand())
+
+    def test_kalico_sequence_home_clean_probe_then_load_cell_probe(self):
+        event_log = []
+        kin = FakeKinematics(homed="")
+        printer = FakePrinter()
+        printer.add_object("gcode", FakeGCode(event_log=event_log, kin=kin))
+        printer.add_object("gcode_macro", FakeGCodeMacro(event_log=event_log))
+        toolhead = FakeToolhead(kin=kin)
+        printer.add_object("toolhead", toolhead)
+
+        class _SeqBLTouch(FakeBLTouchModern):
+            def start_probe_session(self, gcmd):
+                pos = list(self.toolhead.get_position())
+                event_log.append(("bed_probe", (round(pos[0], 2), round(pos[1], 2))))
+                return super().start_probe_session(gcmd)
+
+        bed_probe = _SeqBLTouch(
+            toolhead,
+            x_offset=-31.8,
+            y_offset=-40.5,
+            z_offset=2.00,
+            true_z_offset=2.45,
+            pad_surface_z=1.25,
+        )
+        lc_probe = FakeKalicoLoadCellProbe(toolhead, pad_surface_z=1.25, event_log=event_log)
+        printer.add_object("probe", bed_probe)
+        printer.add_object("load_cell_probe", lc_probe)
+        printer.add_object(
+            "probes",
+            FakeProbeList(
+                bed_probe,
+                {"probe": bed_probe, "load_cell_probe": lc_probe._printer_probe},
+            ),
+        )
+
+        cfg = FakeConfig(
+            printer,
+            "auto_beanz",
+            {
+                "pad_xy_position": "-10.0, 110.0",
+                "nozzle_clean_gcode": "CLEAN_NOZZLE",
+                "probing_speed": 1.5,
+                "pullback_speed": 0.4,
+                "pullback_dist": 0.3,
+                "samples": 3,
+            },
+        )
+        plugin = auto_beanz.load_config(cfg)
+        printer.connect()
+
+        self.assertEqual(plugin._active_nozzle_mode(), "load_cell_probe")
+        plugin.cmd_AUTO_BEANZ_CALIBRATE(FakeGCodeCommand())
+
+        # Exact order: G28 -> clean -> bed_probe -> load_cell_probe -> SET_GCODE_OFFSET
+        kinds = [e[0] for e in event_log]
+        self.assertEqual(kinds[0], "gcode")
+        self.assertEqual(event_log[0][1], "G28")
+        self.assertEqual(kinds[1], "template")
+        self.assertEqual(kinds[2], "bed_probe")
+        self.assertEqual(event_log[2][1], (21.8, 150.5))
+        # bed_probe ran 3 samples, then load_cell_probe ran once with SAMPLES=3
+        lc_idx = kinds.index("load_cell_probe")
+        self.assertEqual(event_log[lc_idx][1], (-10.0, 110.0))
+        self.assertEqual(kinds[-1], "gcode")
+        self.assertTrue(event_log[-1][1].startswith("SET_GCODE_OFFSET Z="))
+
+        # Check Kalico load_cell_probe received pullback & speed overrides
+        lc_call = lc_probe._printer_probe.calls[0]
+        self.assertEqual(lc_call["samples"], 3)
+        self.assertEqual(lc_call["probe_speed"], 1.5)
+        self.assertEqual(lc_call["pullback_speed"], 0.4)
+        self.assertEqual(lc_call["pullback_distance"], 0.3)
+
+        self.assertAlmostEqual(plugin.last_result["measured_z_offset"], 2.45, places=5)
+        self.assertAlmostEqual(plugin.last_result["gcode_z_offset"], -0.45, places=5)
 
     def test_out_of_bounds_abort(self):
         # Pad at X=240 with x_offset=-31.8 means CR-Touch needs X=271.8 > axis_max 245

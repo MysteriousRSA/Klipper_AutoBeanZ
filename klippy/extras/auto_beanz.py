@@ -1,13 +1,84 @@
 # Klipper AutoBeanZ - Automatic Z-Offset Calibration using an off-bed
-# Loadcell / Strain Gauge alongside any Klipper bed probe ([probe] / [bltouch]).
+# Loadcell / Strain Gauge alongside any Klipper/Kalico bed probe ([probe] / [bltouch]).
 #
 # Copyright (C) 2026 Klipper_AutoBeanZ contributors
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 
 import logging
-import math
 import statistics
+
+
+class _ProbeGCodeProxy:
+    """Wrap a GCodeCommand to pass AutoBeanZ speeds/samples into Klipper/Kalico probes."""
+
+    def __init__(self, base_gcmd, overrides):
+        self._base = base_gcmd
+        self._overrides = {k.upper(): v for k, v in overrides.items() if v is not None}
+        self.error = base_gcmd.error
+
+    def _get_raw(self, name, default=None):
+        key = name.upper()
+        if key in self._overrides:
+            return self._overrides[key]
+        return self._base.get(name, default)
+
+    def get(self, name, default=None, parser=str):
+        key = name.upper()
+        if key in self._overrides:
+            val = self._overrides[key]
+            return parser(val) if parser is not None else val
+        try:
+            return self._base.get(name, default, parser=parser)
+        except TypeError:
+            val = self._base.get(name, default)
+            return parser(val) if (val is not None and parser is not None) else val
+
+    def get_int(self, name, default=None, minval=None, maxval=None):
+        key = name.upper()
+        if key in self._overrides:
+            val = int(self._overrides[key])
+            if minval is not None and val < minval:
+                raise self.error("%s must be >= %s" % (name, minval))
+            if maxval is not None and val > maxval:
+                raise self.error("%s must be <= %s" % (name, maxval))
+            return val
+        try:
+            return self._base.get_int(
+                name, default, minval=minval, maxval=maxval
+            )
+        except TypeError:
+            return self._base.get_int(name, default, minval=minval)
+
+    def get_float(
+        self, name, default=None, minval=None, maxval=None, above=None, below=None
+    ):
+        key = name.upper()
+        if key in self._overrides:
+            val = float(self._overrides[key])
+            if minval is not None and val < minval:
+                raise self.error("%s must be >= %s" % (name, minval))
+            if maxval is not None and val > maxval:
+                raise self.error("%s must be <= %s" % (name, maxval))
+            if above is not None and val <= above:
+                raise self.error("%s must be > %s" % (name, above))
+            if below is not None and val >= below:
+                raise self.error("%s must be < %s" % (name, below))
+            return val
+        try:
+            return self._base.get_float(
+                name,
+                default,
+                minval=minval,
+                maxval=maxval,
+                above=above,
+                below=below,
+            )
+        except TypeError:
+            return self._base.get_float(name, default)
+
+    def __getattr__(self, item):
+        return getattr(self._base, item)
 
 
 class _LoadCellStreamSampler:
@@ -26,8 +97,6 @@ class _LoadCellStreamSampler:
             return False
         data = msg.get("data", ()) if isinstance(msg, dict) else ()
         for item in data:
-            # Mainline Klipper load_cell bulk format: (time, force_g, counts, tare_counts)
-            # Some forks emit (time, force_g, counts) or numeric values.
             if isinstance(item, (tuple, list)) and len(item) >= 2:
                 self._samples.append(float(item[1]))
             elif isinstance(item, (int, float)):
@@ -59,7 +128,6 @@ class _LoadCellStreamSampler:
             if new_vals:
                 return sum(new_vals) / len(new_vals)
 
-        # Fallback for stubs or forks without add_client data frames
         if hasattr(self.load_cell, "get_status"):
             status = self.load_cell.get_status(self.reactor.monotonic())
             for key in ("force_g", "force", "grams", "weight"):
@@ -71,7 +139,7 @@ class _LoadCellStreamSampler:
 
 
 class AutoBeanZ:
-    """Automatic Z-offset calibration comparing nozzle-on-loadcell vs CR-Touch."""
+    """Automatic Z-offset calibration comparing bed probe vs nozzle-on-loadcell."""
 
     def __init__(self, config):
         self.config = config
@@ -80,16 +148,29 @@ class AutoBeanZ:
         self.gcode = self.printer.lookup_object("gcode")
         self.name = config.get_name()
 
-        # Sensor source: either [load_cell <name>] or digital endstop trigger_pin
+        # Sensor sources (at least one explicitly configured, or auto-detected
+        # from [load_cell_probe] / [load_cell] on klippy:connect):
+        #   1. load_cell_probe (Kalico/SimpleAF native [load_cell_probe] with register_as_probe: False)
+        #   2. load_cell       (Klipper native [load_cell <name>] fallback)
+        #   3. trigger_pin     (digital endstop pin)
+        self.load_cell_probe_name = config.get("load_cell_probe", None)
         self.load_cell_name = config.get("load_cell", None)
         self.trigger_pin = config.get("trigger_pin", None)
-        if not self.load_cell_name and not self.trigger_pin:
-            raise config.error(
-                "auto_beanz: must configure either 'load_cell' or 'trigger_pin'"
+        self.bed_probe_name = config.get("probe", None)
+
+        configured_sources = sum(
+            1
+            for v in (
+                self.load_cell_probe_name,
+                self.load_cell_name,
+                self.trigger_pin,
             )
-        if self.load_cell_name and self.trigger_pin:
+            if v
+        )
+        if configured_sources > 1:
             raise config.error(
-                "auto_beanz: configure only one of 'load_cell' or 'trigger_pin'"
+                "auto_beanz: configure at most one of 'load_cell_probe', "
+                "'load_cell', or 'trigger_pin'"
             )
 
         self.load_cell_method = config.getchoice(
@@ -114,9 +195,16 @@ class AutoBeanZ:
                 % (len(self.probe_points_override), len(self.pad_points))
             )
 
-        # Z clearances & motion parameters
+        # Homing & motion parameters
+        self.home_mode = config.getchoice(
+            "home_mode",
+            {"if_needed": "if_needed", "always": "always", "never": "never"},
+            default="if_needed",
+        )
         self.approach_z = config.getfloat("approach_z", 8.0, above=0.0)
-        self.safe_z = config.getfloat("safe_z", max(12.0, self.approach_z), above=0.0)
+        self.safe_z = config.getfloat(
+            "safe_z", max(12.0, self.approach_z), above=0.0
+        )
         if self.safe_z < self.approach_z:
             raise config.error(
                 "auto_beanz: safe_z (%.2f) must be >= approach_z (%.2f)"
@@ -129,15 +217,15 @@ class AutoBeanZ:
         self.second_probing_speed = config.getfloat(
             "second_probing_speed", 1.0, above=0.0
         )
+
+        # Pullback parameters (used both by Kalico [load_cell_probe] and fallback)
         pullback_dist = config.getfloat("pullback_dist", None, above=0.0)
         if pullback_dist is None:
-            pullback_dist = config.getfloat("retract_dist", 1.0, above=0.0)
+            pullback_dist = config.getfloat("retract_dist", 0.5, above=0.0)
         self.pullback_dist = pullback_dist
-        self.pullback_speed = config.getfloat(
-            "pullback_speed", 5.0, above=0.0
-        )
+        self.pullback_speed = config.getfloat("pullback_speed", 0.5, above=0.0)
 
-        # Load-cell step/force parameters
+        # Fallback [load_cell] step/force parameters
         self.trigger_force = config.getfloat("trigger_force", 75.0, above=0.0)
         self.pre_trigger_force = config.getfloat(
             "pre_trigger_force", 20.0, above=0.0
@@ -157,7 +245,7 @@ class AutoBeanZ:
             "zero_force_extrapolation", False
         )
 
-        # Sampling & statistical filtering
+        # Sampling & statistical consistency
         self.samples = config.getint("samples", 3, minval=1)
         self.samples_result = config.getchoice(
             "samples_result",
@@ -176,9 +264,10 @@ class AutoBeanZ:
         self.extra_offset = config.getfloat("extra_offset", 0.0)
         self.max_deviation = config.getfloat("max_deviation", 1.0, above=0.0)
         self.apply_offset = config.getboolean("apply_offset", True)
-        self.probe_nozzle_first = config.getboolean("probe_nozzle_first", True)
+        # Default sequence: Home -> Clean -> Bed Probe -> Nozzle Loadcell -> Compare
+        self.probe_nozzle_first = config.getboolean("probe_nozzle_first", False)
 
-        # Optional temperature limits for probing (e.g. clean soft-ooze temp ~150C)
+        # Optional temperature window for probing
         self.max_nozzle_temp = config.getfloat(
             "max_nozzle_temp", None, above=0.0
         )
@@ -186,10 +275,16 @@ class AutoBeanZ:
             "min_nozzle_temp", None, minval=0.0
         )
 
-        # Optional G-code hooks (e.g. nozzle brush / wipe before probing)
+        # Optional nozzle cleaning sequence and post-calibration hook
         gcode_macro = self.printer.load_object(config, "gcode_macro")
-        self.before_calibrate_gcode = gcode_macro.load_template(
-            config, "before_calibrate_gcode", ""
+        clean_tpl = config.get("nozzle_clean_gcode", None)
+        clean_opt = (
+            "nozzle_clean_gcode"
+            if clean_tpl is not None
+            else "before_calibrate_gcode"
+        )
+        self.nozzle_clean_gcode = gcode_macro.load_template(
+            config, clean_opt, ""
         )
         self.after_calibrate_gcode = gcode_macro.load_template(
             config, "after_calibrate_gcode", ""
@@ -198,12 +293,12 @@ class AutoBeanZ:
         # Resolved on klippy:connect
         self.toolhead = None
         self.probe = None
+        self.load_cell_probe = None
         self.load_cell = None
         self.mcu_endstop = None
         self.load_cell_endstop = None
         self.last_result = None
 
-        # Pre-configure digital endstop pin if trigger_pin is provided
         if self.trigger_pin:
             ppins = self.printer.lookup_object("pins")
             self.mcu_endstop = ppins.setup_pin("endstop", self.trigger_pin)
@@ -218,19 +313,123 @@ class AutoBeanZ:
 
     def _handle_connect(self):
         self.toolhead = self.printer.lookup_object("toolhead")
-        self.probe = self.printer.lookup_object("probe", None)
-        if self.probe is None:
-            raise self.printer.config_error(
-                "auto_beanz: requires a [bltouch] or [probe] section"
+        self.probe = self._resolve_bed_probe()
+
+        if self.mcu_endstop is not None:
+            return
+
+        if self.load_cell_probe_name:
+            self.load_cell_probe = self._lookup_load_cell_probe(
+                self.load_cell_probe_name
             )
+            return
+
         if self.load_cell_name:
             self.load_cell = self._lookup_load_cell(self.load_cell_name)
             if self.load_cell_method in ("auto", "endstop"):
                 self.load_cell_endstop = self._try_init_load_cell_endstop()
+            return
+
+        # Auto-detect Kalico [load_cell_probe] first, then [load_cell]
+        detected_lcp = self._try_autodetect_load_cell_probe()
+        if detected_lcp is not None:
+            self.load_cell_probe = detected_lcp
+            return
+
+        detected_lc = self.printer.lookup_object("load_cell", None)
+        if detected_lc is not None:
+            self.load_cell = detected_lc
+            if self.load_cell_method in ("auto", "endstop"):
+                self.load_cell_endstop = self._try_init_load_cell_endstop()
+            return
+
+        raise self.printer.config_error(
+            "auto_beanz: no nozzle sensor configured or detected; configure "
+            "[load_cell_probe] (register_as_probe: False), 'load_cell', or "
+            "'trigger_pin'"
+        )
 
     def _handle_home_rails_begin(self, homing_state, rails):
-        # Nothing extra needed, placeholder if endstop multi-MCU sync is queried
         return
+
+    def _get_probe_list(self):
+        probes_obj = self.printer.lookup_object("probes", None)
+        if probes_obj is not None:
+            return probes_obj
+        try:
+            from . import probe as probe_mod
+            if hasattr(probe_mod, "ProbeList"):
+                return probe_mod.ProbeList.get_list(self.printer)
+        except Exception:
+            pass
+        return None
+
+    def _unwrap_probe(self, obj):
+        if obj is None:
+            return None
+        if hasattr(obj, "run_probe") or hasattr(obj, "start_probe_session"):
+            return obj
+        if hasattr(obj, "_printer_probe"):
+            return obj._printer_probe
+        return None
+
+    def _resolve_bed_probe(self):
+        probe_list = self._get_probe_list()
+        if self.bed_probe_name and probe_list is not None:
+            found = probe_list.get_probe(self.bed_probe_name)
+            if found is not None:
+                return found
+        if self.bed_probe_name:
+            found = self._unwrap_probe(
+                self.printer.lookup_object(self.bed_probe_name, None)
+            )
+            if found is not None:
+                return found
+            raise self.printer.config_error(
+                "auto_beanz: could not find primary bed probe '%s'"
+                % (self.bed_probe_name,)
+            )
+        if probe_list is not None and hasattr(probe_list, "get_default_probe"):
+            default_probe = probe_list.get_default_probe()
+            if default_probe is not None:
+                return default_probe
+        probe_obj = self.printer.lookup_object("probe", None)
+        if probe_obj is None:
+            raise self.printer.config_error(
+                "auto_beanz: requires a [bltouch] or [probe] section"
+            )
+        return probe_obj
+
+    def _try_autodetect_load_cell_probe(self):
+        probe_list = self._get_probe_list()
+        if probe_list is not None and hasattr(probe_list, "get_probe"):
+            found = probe_list.get_probe("load_cell_probe")
+            if found is not None and found is not self.probe:
+                return found
+        obj = self.printer.lookup_object("load_cell_probe", None)
+        unwrapped = self._unwrap_probe(obj)
+        if unwrapped is not None and unwrapped is not self.probe:
+            return unwrapped
+        return None
+
+    def _lookup_load_cell_probe(self, name):
+        probe_list = self._get_probe_list()
+        if probe_list is not None and hasattr(probe_list, "get_probe"):
+            short = name.split(" ")[-1]
+            for cand in (name, short):
+                found = probe_list.get_probe(cand)
+                if found is not None:
+                    return found
+        candidates = [name]
+        if not name.startswith("load_cell_probe"):
+            candidates.insert(0, "load_cell_probe " + name)
+        for cand in candidates:
+            obj = self._unwrap_probe(self.printer.lookup_object(cand, None))
+            if obj is not None:
+                return obj
+        raise self.printer.config_error(
+            "auto_beanz: could not find load_cell_probe '%s'" % (name,)
+        )
 
     def _lookup_load_cell(self, name):
         candidates = [name]
@@ -263,7 +462,6 @@ class AutoBeanZ:
             return None
 
         try:
-            # Mainline Klipper LoadCellEndstop(config, load_cell)
             endstop_cls = load_cell_probe.LoadCellEndstop
             if hasattr(self.load_cell, "get_mcu"):
                 candidate = endstop_cls(self.config, self.load_cell)
@@ -318,7 +516,9 @@ class AutoBeanZ:
         raw = config.get(option, None)
         if raw is None:
             if required:
-                raise config.error("auto_beanz: missing required option '%s'" % (option,))
+                raise config.error(
+                    "auto_beanz: missing required option '%s'" % (option,)
+                )
             return None
         points = []
         for line in str(raw).replace(";", "\n").splitlines():
@@ -345,17 +545,24 @@ class AutoBeanZ:
             )
         return points
 
+    def _active_nozzle_mode(self):
+        if self.mcu_endstop is not None:
+            return "endstop"
+        if self.load_cell_probe is not None:
+            return "load_cell_probe"
+        return "load_cell"
+
     def get_status(self, eventtime):
         return {
             "last_result": self.last_result or {},
             "deflection_offset": self.deflection_offset,
             "extra_offset": self.extra_offset,
             "pad_xy_position": [list(pt) for pt in self.pad_points],
-            "mode": "endstop" if self.mcu_endstop is not None else "load_cell",
+            "mode": self._active_nozzle_mode(),
         }
 
     # ------------------------------------------------------------------
-    # Geometry & Safety Validation
+    # Geometry, Homing & Safety Validation
     # ------------------------------------------------------------------
 
     def _get_probe_offsets(self):
@@ -378,6 +585,24 @@ class AutoBeanZ:
                 ((nozzle_x, nozzle_y), (probe_toolhead_x, probe_toolhead_y))
             )
         return targets, pz
+
+    def _ensure_homed(self, gcmd, home_override=None):
+        kin_status = self.toolhead.get_kinematics().get_status(
+            self.reactor.monotonic()
+        )
+        homed = kin_status.get("homed_axes", "")
+        is_homed = all(axis in homed for axis in ("x", "y", "z"))
+
+        if home_override is True or (
+            home_override is None and self.home_mode == "always"
+        ):
+            self.gcode.run_script_from_command("G28")
+        elif not is_homed:
+            if home_override is False or self.home_mode == "never":
+                raise self.printer.command_error(
+                    "auto_beanz: Must home all axes (G28) before calibrating"
+                )
+            self.gcode.run_script_from_command("G28")
 
     def _check_homed_and_bounds(self, targets):
         kin_status = self.toolhead.get_kinematics().get_status(
@@ -453,7 +678,7 @@ class AutoBeanZ:
         self.toolhead.wait_moves()
 
     # ------------------------------------------------------------------
-    # Statistical Aggregation
+    # Statistical Aggregation & Native Probe Runners
     # ------------------------------------------------------------------
 
     @staticmethod
@@ -500,33 +725,73 @@ class AutoBeanZ:
                 )
             )
 
+    def _run_native_probe(self, target_probe, gcmd, label, samples, overrides=None):
+        """
+        Invoke Klipper's start_probe_session() or Kalico's run_probe().
+        Returns (aggregated_raw_z, sample_list).
+        """
+        self._move_z(self.approach_z, self.z_hop_speed)
+
+        if hasattr(target_probe, "start_probe_session"):
+            def _one_session_sample(cur_gcmd, sample_index=0):
+                session = target_probe.start_probe_session(cur_gcmd)
+                try:
+                    session.run_probe(cur_gcmd)
+                    epos = session.pull_probed_results()[0]
+                finally:
+                    session.end_probe_session()
+                return float(epos.test_z if hasattr(epos, "test_z") else epos[2])
+
+            return self._run_sampled(gcmd, _one_session_sample, label, samples)
+
+        if hasattr(target_probe, "run_probe"):
+            params = {
+                "SAMPLES": samples,
+                "SAMPLES_TOLERANCE": self.samples_tolerance,
+                "SAMPLES_TOLERANCE_RETRIES": self.samples_tolerance_retries,
+                "SAMPLES_RESULT": self.samples_result,
+            }
+            if overrides:
+                params.update(overrides)
+            proxy = _ProbeGCodeProxy(gcmd, params)
+            epos = target_probe.run_probe(proxy)
+            z_val = float(epos.test_z if hasattr(epos, "test_z") else epos[2])
+            gcmd.respond_info(
+                "auto_beanz: %s (%d samples, %s): z=%.5f"
+                % (label, samples, self.samples_result, z_val)
+            )
+            return z_val, [z_val]
+
+        raise gcmd.error(
+            "auto_beanz: unsupported probe interface on '%s'" % (label,)
+        )
+
+    def _probe_bed_probe_point(self, gcmd, label, samples):
+        return self._run_native_probe(self.probe, gcmd, label, samples)
+
     # ------------------------------------------------------------------
-    # CR-Touch / [probe] Sampling
+    # Nozzle-on-Loadcell Probing
     # ------------------------------------------------------------------
 
-    def _probe_crtouch_once(self, gcmd, sample_index=0):
-        # Supports both modern Klipper ProbeSession and legacy run_probe()
-        if hasattr(self.probe, "start_probe_session"):
-            session = self.probe.start_probe_session(gcmd)
-            try:
-                session.run_probe(gcmd)
-                epos = session.pull_probed_results()[0]
-            finally:
-                session.end_probe_session()
-        elif hasattr(self.probe, "run_probe"):
-            epos = self.probe.run_probe(gcmd)
-        else:
-            raise gcmd.error(
-                "auto_beanz: unsupported [probe]/[bltouch] interface"
+    def _probe_nozzle_point(self, gcmd, label, samples):
+        # Preferred: Kalico/SimpleAF native [load_cell_probe] (TapAnalysis + pullback)
+        if self.load_cell_probe is not None:
+            overrides = {
+                "PROBE_SPEED": self.probing_speed,
+                "LIFT_SPEED": self.z_hop_speed,
+                "SAMPLE_RETRACT_DIST": self.pullback_dist,
+            }
+            # Respect Kalico's pullback validation bounds when overriding
+            if 0.1 <= self.pullback_speed <= 1.0:
+                overrides["PULLBACK_SPEED"] = self.pullback_speed
+            if 0.01 <= self.pullback_dist <= 2.0:
+                overrides["PULLBACK_DISTANCE"] = self.pullback_dist
+            return self._run_native_probe(
+                self.load_cell_probe, gcmd, label, samples, overrides=overrides
             )
 
-        if hasattr(epos, "test_z"):
-            return float(epos.test_z)
-        return float(epos[2])
-
-    # ------------------------------------------------------------------
-    # Loadcell / Nozzle Sampling
-    # ------------------------------------------------------------------
+        # Fallback: digital trigger_pin or mainline [load_cell] step/endstop probe
+        return self._run_sampled(gcmd, self._probe_nozzle_once, label, samples)
 
     def _tare_load_cell(self, sampler):
         if hasattr(self.load_cell, "tare"):
@@ -553,12 +818,10 @@ class AutoBeanZ:
         if abs(denom) < 1e-12:
             return None
         slope = (n * sum_zf - sum_z * sum_f) / denom
-        # Force increases as Z decreases, so physical slope dF/dZ must be negative
         if slope >= -1e-6:
             return None
         intercept_f = (sum_f - slope * sum_z) / n
-        z_zero = -intercept_f / slope
-        return z_zero
+        return -intercept_f / slope
 
     def _probe_loadcell_endstop_once(self, gcmd, endstop, speed):
         phoming = self.printer.lookup_object("homing")
@@ -568,7 +831,6 @@ class AutoBeanZ:
         return float(epos[2])
 
     def _probe_nozzle_once(self, gcmd, sample_index=0):
-        # Digital endstop trigger pin path
         if self.mcu_endstop is not None:
             self._move_z(self.approach_z, self.z_hop_speed)
             z_fast = self._probe_loadcell_endstop_once(
@@ -584,7 +846,6 @@ class AutoBeanZ:
             self._move_z(z_val + self.pullback_dist, self.pullback_speed)
             return z_val
 
-        # Native Klipper LoadCellEndstop path (if available)
         if self.load_cell_endstop is not None:
             self._move_z(self.approach_z, self.z_hop_speed)
             z_val = self._probe_loadcell_endstop_once(
@@ -593,7 +854,6 @@ class AutoBeanZ:
             self._move_z(z_val + self.pullback_dist, self.pullback_speed)
             return z_val
 
-        # Universal host-monitored [load_cell] step probe
         return self._probe_loadcell_step_once(gcmd)
 
     def _descend_until_force(
@@ -703,13 +963,13 @@ class AutoBeanZ:
         extra_offset=0.0,
     ):
         """
-        Compute true CR-Touch z_offset and required SET_GCODE_OFFSET Z value.
+        Compute true bed-probe z_offset and required SET_GCODE_OFFSET Z value.
 
-        When nozzle touches the pad: toolhead Z = nozzle_z.
-        When CR-Touch triggers on the same pad: toolhead Z = probe_raw_z.
-        Because the CR-Touch pin sits below the nozzle:
+        When the bed probe triggers on the loadcell pad: toolhead Z = probe_raw_z.
+        When the nozzle touches the same pad: toolhead Z = nozzle_z.
+        Because the bed probe triggers below the nozzle tip:
             measured_z_offset = probe_raw_z - nozzle_z - deflection_offset
-        And Klipper currently assumes probe_z_offset = configured_z_offset, so:
+        And Klipper currently assumes z_offset = configured_z_offset, so:
             gcode_z_offset = configured_z_offset - measured_z_offset + extra_offset
         Positive deflection_offset or extra_offset moves the nozzle FURTHER
         away from the print bed.
@@ -723,7 +983,8 @@ class AutoBeanZ:
     # ------------------------------------------------------------------
 
     cmd_AUTO_BEANZ_CALIBRATE_help = (
-        "Probe off-bed loadcell with nozzle and bed probe to set exact Z offset"
+        "Home, clean nozzle (optional), probe loadcell with bed probe and "
+        "nozzle, and set exact Z offset"
     )
 
     def cmd_AUTO_BEANZ_CALIBRATE(self, gcmd):
@@ -731,6 +992,11 @@ class AutoBeanZ:
         extra = gcmd.get_float("EXTRA_OFFSET", self.extra_offset)
         samples = gcmd.get_int("SAMPLES", self.samples, minval=1)
         apply_offset = bool(gcmd.get_int("APPLY", 1 if self.apply_offset else 0))
+        home_param = gcmd.get("HOME", None)
+        home_override = None if home_param is None else bool(int(home_param))
+
+        # 1. Home the printer
+        self._ensure_homed(gcmd, home_override=home_override)
 
         targets, cfg_z_offset = self._compute_targets()
         bounds_checks = []
@@ -741,8 +1007,10 @@ class AutoBeanZ:
         self._check_homed_and_bounds(bounds_checks)
         self._check_nozzle_temperature()
 
-        self.before_calibrate_gcode.run_gcode_from_command()
+        # 2. Optional nozzle cleaning sequence
+        self.nozzle_clean_gcode.run_gcode_from_command()
 
+        # 3 & 4. Measure bed probe Z and nozzle Z over each loadcell point
         point_results = []
         all_nozzle_samples = []
         all_probe_samples = []
@@ -751,33 +1019,21 @@ class AutoBeanZ:
                 pt_tag = "" if len(targets) == 1 else "_p%d" % (idx + 1,)
                 if self.probe_nozzle_first:
                     self._move_xy(*nozzle_xy)
-                    nozzle_z, nozzle_samples = self._run_sampled(
-                        gcmd,
-                        self._probe_nozzle_once,
-                        "nozzle_loadcell" + pt_tag,
-                        samples,
+                    nozzle_z, nozzle_samples = self._probe_nozzle_point(
+                        gcmd, "nozzle_loadcell" + pt_tag, samples
                     )
                     self._move_xy(*probe_xy)
-                    probe_raw_z, probe_samples = self._run_sampled(
-                        gcmd,
-                        self._probe_crtouch_once,
-                        "bed_probe" + pt_tag,
-                        samples,
+                    probe_raw_z, probe_samples = self._probe_bed_probe_point(
+                        gcmd, "bed_probe" + pt_tag, samples
                     )
                 else:
                     self._move_xy(*probe_xy)
-                    probe_raw_z, probe_samples = self._run_sampled(
-                        gcmd,
-                        self._probe_crtouch_once,
-                        "bed_probe" + pt_tag,
-                        samples,
+                    probe_raw_z, probe_samples = self._probe_bed_probe_point(
+                        gcmd, "bed_probe" + pt_tag, samples
                     )
                     self._move_xy(*nozzle_xy)
-                    nozzle_z, nozzle_samples = self._run_sampled(
-                        gcmd,
-                        self._probe_nozzle_once,
-                        "nozzle_loadcell" + pt_tag,
-                        samples,
+                    nozzle_z, nozzle_samples = self._probe_nozzle_point(
+                        gcmd, "nozzle_loadcell" + pt_tag, samples
                     )
 
                 pt_measured, _ = self.calculate_offsets(
@@ -801,6 +1057,7 @@ class AutoBeanZ:
         finally:
             self._move_z_safe()
 
+        # 5. Compare Z measurements & apply exact z_offset
         nozzle_z_agg = self._aggregate_samples(
             [p["nozzle_z"] for p in point_results], self.samples_result
         )
@@ -837,11 +1094,11 @@ class AutoBeanZ:
         }
 
         gcmd.respond_info(
-            "auto_beanz: nozzle_z=%.5f, probe_raw_z=%.5f (%d pt) -> "
+            "auto_beanz: probe_raw_z=%.5f, nozzle_z=%.5f (%d pt) -> "
             "measured_z_offset=%.5f (cfg=%.5f, gcode_z_offset=%+.5f)"
             % (
-                nozzle_z_agg,
                 probe_raw_z_agg,
+                nozzle_z_agg,
                 len(point_results),
                 measured_z_offset,
                 cfg_z_offset,
@@ -878,8 +1135,8 @@ class AutoBeanZ:
             for i, (nozzle_xy, _) in enumerate(targets):
                 pt_tag = "" if len(targets) == 1 else "_p%d" % (i + 1,)
                 self._move_xy(*nozzle_xy)
-                nozzle_z, _ = self._run_sampled(
-                    gcmd, self._probe_nozzle_once, "nozzle_loadcell" + pt_tag, samples
+                nozzle_z, _ = self._probe_nozzle_point(
+                    gcmd, "nozzle_loadcell" + pt_tag, samples
                 )
                 vals.append(nozzle_z)
         finally:
@@ -905,8 +1162,8 @@ class AutoBeanZ:
             for i, (_, probe_xy) in enumerate(targets):
                 pt_tag = "" if len(targets) == 1 else "_p%d" % (i + 1,)
                 self._move_xy(*probe_xy)
-                probe_raw_z, _ = self._run_sampled(
-                    gcmd, self._probe_crtouch_once, "bed_probe" + pt_tag, samples
+                probe_raw_z, _ = self._probe_bed_probe_point(
+                    gcmd, "bed_probe" + pt_tag, samples
                 )
                 vals.append(probe_raw_z)
         finally:
@@ -927,9 +1184,10 @@ class AutoBeanZ:
             for nxy, pxy in targets
         )
         msg = (
-            "auto_beanz: points=[%s], cfg_z_offset=%.4f, "
+            "auto_beanz: mode=%s, points=[%s], cfg_z_offset=%.4f, "
             "deflection_offset=%.4f, extra_offset=%.4f"
             % (
+                self._active_nozzle_mode(),
                 pts_desc,
                 cfg_z_offset,
                 self.deflection_offset,
@@ -938,11 +1196,11 @@ class AutoBeanZ:
         )
         if self.last_result:
             msg += (
-                "\nlast_result: nozzle_z=%.5f, probe_raw_z=%.5f, "
+                "\nlast_result: probe_raw_z=%.5f, nozzle_z=%.5f, "
                 "measured_z_offset=%.5f, gcode_z_offset=%+.5f"
                 % (
-                    self.last_result["nozzle_z"],
                     self.last_result["probe_raw_z"],
+                    self.last_result["nozzle_z"],
                     self.last_result["measured_z_offset"],
                     self.last_result["gcode_z_offset"],
                 )
