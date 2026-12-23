@@ -439,6 +439,8 @@ class TestBeanz(unittest.TestCase):
 
         # median(3.80, 3.70, 3.72) = 3.72 -> 3.72 - 1.25 = 2.47 -> gcode offset = 2.00 - 2.47 = -0.47
         self.assertAlmostEqual(plugin.last_result["probe_raw_z"], 3.72, places=5)
+        self.assertAlmostEqual(plugin.last_result["probe_spread"], 0.10, places=5)
+        self.assertAlmostEqual(plugin.last_result["nozzle_spread"], 0.0, places=5)
         self.assertAlmostEqual(plugin.last_result["measured_z_offset"], 2.47, places=5)
         self.assertAlmostEqual(plugin.last_result["gcode_z_offset"], -0.47, places=5)
         self.assertEqual(named_primary.sessions, 1)
@@ -526,6 +528,95 @@ class TestBeanz(unittest.TestCase):
         printer.connect()
         with self.assertRaises(CommandError):
             plugin.cmd_BEANZ_CALIBRATE(FakeGCodeCommand())
+
+    def test_max_offset_delta_guard(self):
+        kin = FakeKinematics(homed="xyz")
+        printer = FakePrinter(kin=kin)
+        toolhead = FakeToolhead(kin=kin)
+        printer.add_object("toolhead", toolhead)
+
+        primary = FakeKalicoProbe(
+            toolhead, -31.8, -40.5, 2.00, 4.50, "primary_probe", []
+        )
+        loadcell = FakeKalicoProbe(
+            toolhead, 0.0, 0.0, 0.0, 1.00, "loadcell", []
+        )
+        printer.add_object("probe", primary)
+        printer.add_object("load_cell_probe", FakeKalicoLoadCellWrapper(loadcell))
+        printer.add_object(
+            "probes",
+            FakeProbeList(
+                primary, {"probe": primary, "load_cell_probe": loadcell}
+            ),
+        )
+
+        # measured_z_offset = 4.50 - 1.00 = 3.50 -> gcode_z_offset = 2.00 - 3.50 = -1.50
+        cfg = FakeConfig(
+            printer,
+            "beanz",
+            {
+                "primary_probe": "probe",
+                "loadcell": "load_cell_probe",
+                "sensor_x": -10.0,
+                "sensor_y": 110.0,
+                "max_offset_delta": 1.0,
+            },
+        )
+        plugin = beanz.load_config(cfg)
+        printer.connect()
+
+        # Dry run (APPLY=0) still reports the value without raising
+        plugin.cmd_BEANZ_CALIBRATE(FakeGCodeCommand({"APPLY": 0}))
+        self.assertAlmostEqual(plugin.last_result["gcode_z_offset"], -1.50, places=5)
+        self.assertEqual(printer.objects["gcode"].scripts, [])
+
+        # Applying (APPLY=1) refuses because |-1.50| > 1.0
+        with self.assertRaises(CommandError):
+            plugin.cmd_BEANZ_CALIBRATE(FakeGCodeCommand({"APPLY": 1}))
+        self.assertEqual(printer.objects["gcode"].scripts, [])
+
+    def test_fallback_tares_before_safety_check(self):
+        class DriftingLoadCell(FakeLoadCell):
+            def __init__(self, toolhead, surface_z):
+                super().__init__(toolhead, surface_z)
+                self.drift = 2000.0
+                self.tared = False
+
+            def tare(self):
+                self.drift = 0.0
+                self.tared = True
+
+            def get_status(self, eventtime):
+                base = super().get_status(eventtime)
+                return {"force_g": base["force_g"] + self.drift}
+
+        kin = FakeKinematics(homed="xyz")
+        printer = FakePrinter(kin=kin)
+        toolhead = FakeToolhead(kin=kin)
+        printer.add_object("toolhead", toolhead)
+        printer.add_object(
+            "probe", FakeKalicoProbe(toolhead, -31.8, -40.5, 2.0, 3.7, "p", [])
+        )
+        lc = DriftingLoadCell(toolhead, surface_z=1.30)
+        printer.add_object("load_cell", lc)
+
+        cfg = FakeConfig(
+            printer,
+            "beanz",
+            {
+                "primary_probe": "probe",
+                "loadcell": "load_cell",
+                "sensor_x": -10.0,
+                "sensor_y": 110.0,
+                "safe_z": 4.0,
+            },
+        )
+        plugin = beanz.load_config(cfg)
+        printer.connect()
+
+        plugin.cmd_BEANZ_CALIBRATE(FakeGCodeCommand({"APPLY": 0}))
+        self.assertTrue(lc.tared)
+        self.assertAlmostEqual(plugin.last_result["nozzle_z"], 1.24, delta=0.025)
 
 
 if __name__ == "__main__":

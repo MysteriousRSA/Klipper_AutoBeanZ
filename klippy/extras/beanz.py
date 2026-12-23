@@ -153,9 +153,14 @@ class Beanz:
         self.sensor_x = self._require_float(config, "sensor_x")
         self.sensor_y = self._require_float(config, "sensor_y")
 
-        # Z probing speed, sample count (median), and post-measure homing
+        # Z probing speed, sample count (median), safety guard, and post-measure homing
         self.probe_speed = config.getfloat("probe_speed", 1.0, above=0.0)
         self.probe_samples = config.getint("probe_samples", 3, minval=1)
+        raw_max_delta = config.get("max_offset_delta", None)
+        if raw_max_delta is not None and str(raw_max_delta).strip():
+            self.max_offset_delta = config.getfloat("max_offset_delta", above=0.0)
+        else:
+            self.max_offset_delta = None
         self.home_after_measurement = config.getboolean(
             "home_after_measurement", False
         )
@@ -474,16 +479,17 @@ class Beanz:
         try:
             for idx in range(samples):
                 self._move_safe_z()
-                if abs(sampler.read_force(1)) >= self.DEFAULT_SAFETY_LIMIT:
-                    raise gcmd.error(
-                        "beanz: loadcell force already above safety limit at safe_z"
-                    )
                 if hasattr(self.loadcell_sensor, "tare"):
                     try:
                         self.loadcell_sensor.tare()
                     except TypeError:
                         pass
                 baseline = sampler.read_force(1)
+                if abs(baseline) >= self.DEFAULT_SAFETY_LIMIT:
+                    raise gcmd.error(
+                        "beanz: loadcell force %.1fg already above safety limit at safe_z"
+                        % (abs(baseline),)
+                    )
                 cur_z = self.toolhead.get_position()[2]
                 hit_z = None
                 while cur_z > min_z:
@@ -583,22 +589,33 @@ class Beanz:
             configured_z_offset=cfg_z_offset,
         )
 
+        probe_spread = (
+            max(probe_vals) - min(probe_vals) if len(probe_vals) > 1 else 0.0
+        )
+        nozzle_spread = (
+            max(nozzle_vals) - min(nozzle_vals) if len(nozzle_vals) > 1 else 0.0
+        )
+
         self.last_result = {
             "probe_raw_z": round(probe_raw_z, 5),
             "nozzle_z": round(nozzle_z, 5),
             "configured_z_offset": round(cfg_z_offset, 5),
             "measured_z_offset": round(measured_z_offset, 5),
             "gcode_z_offset": round(gcode_z_offset, 5),
+            "probe_spread": round(probe_spread, 5),
+            "nozzle_spread": round(nozzle_spread, 5),
             "probe_samples": [round(v, 5) for v in probe_vals],
             "nozzle_samples": [round(v, 5) for v in nozzle_vals],
         }
 
         gcmd.respond_info(
-            "beanz: primary_probe_z=%.5f, nozzle_z=%.5f -> "
+            "beanz: primary_probe_z=%.5f (spread=%.5f), nozzle_z=%.5f (spread=%.5f) -> "
             "measured_z_offset=%.5f (cfg=%.5f, gcode_z_offset=%+.5f)"
             % (
                 probe_raw_z,
+                probe_spread,
                 nozzle_z,
+                nozzle_spread,
                 measured_z_offset,
                 cfg_z_offset,
                 gcode_z_offset,
@@ -606,6 +623,15 @@ class Beanz:
         )
 
         if apply_offset:
+            if (
+                self.max_offset_delta is not None
+                and abs(gcode_z_offset) > self.max_offset_delta
+            ):
+                raise gcmd.error(
+                    "beanz: calculated gcode_z_offset=%+.5f exceeds "
+                    "max_offset_delta=%.5f; refusing to apply"
+                    % (gcode_z_offset, self.max_offset_delta)
+                )
             self.gcode.run_script_from_command(
                 "SET_GCODE_OFFSET Z=%.5f" % (gcode_z_offset,)
             )

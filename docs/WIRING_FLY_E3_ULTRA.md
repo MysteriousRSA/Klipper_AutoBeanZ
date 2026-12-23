@@ -3,26 +3,30 @@
 ## 1. Identify Your Ender 3 V3 KE Loadcell Hardware
 
 The Ender 3 V3 KE / SE uses a strain gauge wired to a small adapter/amp PCB
-(commonly labeled `PCBA_E3V3-Leveling V1.2`).
+commonly labeled **`E3V3-LEVELING V1.2`** (part `3011-01457`), carrying an
+**`AVIAIC HX711`** (`U1`, SOP-16, with `R3` populated for **80 SPS** mode).
 
-Check the 4-pin / 5-pin connector on your PCB before powering anything on:
+Check the 4-pin **`J5` communication connector** on your PCB before powering
+anything on (Pin 1 is marked with a white triangle `◁`):
 
-| Wire / Label | Meaning | Notes |
-| --- | --- | --- |
-| `VCC` / `3V3` / `5V` | Power supply | Use **3.3V** if your PCB/ADC supports 3.3V (matches STM32H723 logic levels!). Check IC markings on your board. |
-| `GND` | Ground | Common ground to mainboard |
-| `CLK` / `SCK` | Serial Clock | Connect to a free MCU GPIO pin (`sclk_pin`) |
-| `DO` / `DOUT` / `SDO` | Serial Data Out | Connect to a free MCU GPIO pin (`dout_pin`) |
+| `J5` Pin | Factory Wire Color | Meaning | Multimeter Check (Power Off) |
+| --- | --- | --- | --- |
+| **Pin 1 (`◁`)** | **Black** | `GND` | `~0 Ω` to PCB mounting hole ring (or `U1` Pin 14) |
+| **Pin 2** | **Yellow** | `PD_SCK` or `DOUT` | Beep to `U1` Pin 11 (`PD_SCK`) vs Pin 12 (`DOUT`) |
+| **Pin 3** | **White** | `DOUT` or `PD_SCK` | Beep to `U1` Pin 12 (`DOUT`) vs Pin 11 (`PD_SCK`) |
+| **Pin 4** | **Red** | `VCC` | Continuity to `U1` Pin 16 (`DVDD`) / Pin 1 (`VSUP`) |
 
+> **3.3V vs 5V Logic Warning:** The Mellow Fly E3 Pro Ultra uses an **STM32H723**
+> MCU whose GPIO inputs are **3.3V** (not 5V-tolerant). Power the `E3V3-LEVELING V1.2`
+> (`HX711`) from **3.3V** so `DOUT` outputs safe `0–3.3V` logic. If your
+> `Z_STOP` `V+` pin reads `5V`, step it down with a small **3.3V LDO regulator
+> module** (e.g. `AMS1117-3.3` breakout) — do **not** use a resistor divider or
+> series diodes.
+>
 > **Important Check:** If your PCB only routes raw Wheatstone bridge wires
 > (`E+`, `E-`, `A+`, `A-`) without an onboard HX711/CS1237 IC, wire the 4 bridge
 > leads to a standard **HX711** (or **HX717** for faster 320 SPS probing)
-> breakout module, and connect `VCC`, `GND`, `SCK`, `DT` to the Fly E3 Ultra.
->
-> **3.3V vs 5V Logic Warning:** The Mellow Fly E3 Pro Ultra uses an **STM32H723**
-> MCU whose GPIO inputs are **3.3V** (many STM32H7 pins are NOT 5V-tolerant when
-> configured as analog/special inputs). Power the HX711 / amp PCB from **3.3V**
-> whenever possible!
+> breakout module first.
 
 ---
 
@@ -35,12 +39,14 @@ port (`PC4`) is completely free!
 | --- | --- | --- |
 | Probe Signal (CR-Touch) | `PC5` | Used by `[bltouch] sensor_pin` |
 | Probe Servo (CR-Touch) | `PB0` | Used by `[bltouch] control_pin` |
-| **Z-Endstop (`Z_STOP`)** | **`PC4`** | **Free** — ideal for `dout_pin` |
-| **X-Endstop (`X_STOP`)** | `PD12` | Free if using TMC2209 sensorless homing |
-| **Y-Endstop (`Y_STOP`)** | `PB10` | Free if using TMC2209 sensorless homing |
-| **Laser / Aux IO** | **`PB1`** | **Free** — ideal for `sclk_pin` |
+| **Z-Endstop (`Z_STOP` / `IO2`)** | **`PC4`** | **Free** — ideal for `dout_pin` (shared with `DRIVER3` `DIAG`; leave sensorless homing off on Z) |
+| **X-Endstop (`X_STOP` / `IO0`)** | `PD12` | Occupied by X endstop (or `DRIVER1` `DIAG` if sensorless) |
+| **Y-Endstop (`Y_STOP` / `IO1`)** | `PB10` | Occupied by Y endstop (or `DRIVER2` `DIAG` if sensorless) |
+| **`EXP1_4` (Display Header)** | **`PE6`** | **Free** when Nebula Pad uses `EXP2` — ideal for `sclk_pin` (`EXP1_9` is `GND`; avoid `EXP1_3`/`PA14` `SWCLK`) |
+| **`LASER` / Aux IO** | `PB1` | Often reserved for filament runout sensor |
 | **Power-Detect / Aux** | `PD10` | Free if not using power-loss detection |
 | **PS-ON** | `PD11` | Free if not using PSU relay control |
+| **`CAN` (`CAN_H`/`CAN_L`)** | `PB8`/`PB9` | **Do NOT use** for HX711 — behind CAN transceiver and power pin is `24V`/`5V` |
 
 > **DO NOT** use `PA2` (Heater E0), `PA0` (Heater Bed), `PA3`/`PA4` (Thermistors),
 > or `PE3`/`PB9`/`PA15`/`PD4` (Stepper axes). Always double-check the exact pinout
@@ -60,7 +66,7 @@ port (`PC4`) is completely free!
 [load_cell_probe]
 register_as_probe: False
 sensor_type: hx711
-sclk_pin: PB1
+sclk_pin: PE6
 dout_pin: ^PC4
 gain: A-128
 trigger_force: 75
@@ -77,7 +83,7 @@ Then in `beanz/beanz.cfg`:
 [beanz]
 primary_probe: bltouch
 loadcell: load_cell_probe
-sensor_x: -10.0
+sensor_x: 228.0                 # Example for right-mounted BLTouch (x_offset: 40)
 sensor_y: 110.0
 ```
 
@@ -86,7 +92,7 @@ sensor_y: 110.0
 ```ini
 [load_cell]
 sensor_type: hx711
-sclk_pin: PB1
+sclk_pin: PE6
 dout_pin: ^PC4
 gain: A-128
 ```

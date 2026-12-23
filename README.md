@@ -1,38 +1,20 @@
 # Klipper AutoBeanZ (`[beanz]`)
 
-A minimal **Klipper / Kalico plugin** for automatic Z-offset calibration on any printer that pairs an already-calibrated **primary bed probe** (`[probe]` or `[bltouch]`) with an already-calibrated **off-bed load cell** (`[load_cell_probe]` with `register_as_probe: False`, or `[load_cell]`).
+A minimal **Klipper / Kalico** plugin for automatic Z-offset calibration on printers with a calibrated **primary bed probe** (`[probe]` / `[bltouch]`) and an off-bed **load cell** (`[load_cell_probe]` with `register_as_probe: False`, or `[load_cell]`).
 
 ---
 
-## Prerequisites (Before Installation)
+## Prerequisites
 
-Before installing and configuring **Klipper AutoBeanZ**, make sure your printer meets these three requirements:
-
-1. **Correctly calibrated probe X and Y offsets:** Your primary bed probe (`[probe]` / `[bltouch]`) must have accurate `x_offset` and `y_offset` values configured so the plugin can position the probe over the exact same physical point as the nozzle. Follow the official Klipper guide: [Calibrating Probe X and Y Offsets (Klipper Docs)](https://www.klipper3d.org/Probe_Calibrate.html#calibrating-probe-x-and-y-offsets).
-2. **A calibrated load cell:** Your off-bed load cell (`[load_cell_probe]` with `register_as_probe: False` in Kalico/SimpleAF, or `[load_cell]`) must already be wired, verified with `LOAD_CELL_DIAGNOSTIC`, and calibrated (`counts_per_gram` & `reference_tare_counts` saved via `LOAD_CELL_CALIBRATE`). Follow the official Klipper guide: [Load Cells Setup & Calibration (Klipper Docs)](https://www.klipper3d.org/Load_Cell.html) (or [Kalico Load Cell Docs](https://docs.kalico.gg/Load_Cell.html)).
-3. **Physical travel clearance off the build plate:** Your printer must have enough motion travel so **both** the nozzle at `(sensor_x, sensor_y)` **and** the primary probe at `(sensor_x - probe.x_offset, sensor_y - probe.y_offset)` can reach the same safe off-bed loadcell point inside your `[stepper_x]` / `[stepper_y]` `position_min` and `position_max` limits without colliding with frame hardware. See [docs/HARDWARE_MOUNTING.md](docs/HARDWARE_MOUNTING.md).
+1. **Calibrated probe X/Y offsets** — follow [Klipper Probe Calibrate Docs](https://www.klipper3d.org/Probe_Calibrate.html#calibrating-probe-x-and-y-offsets).
+2. **Calibrated load cell** — wired, checked with `LOAD_CELL_DIAGNOSTIC`, and calibrated via `LOAD_CELL_CALIBRATE` ([Klipper Load Cell Docs](https://www.klipper3d.org/Load_Cell.html) / [Kalico Load Cell Docs](https://docs.kalico.gg/Load_Cell.html)).
+3. **Off-bed travel clearance** — both the nozzle at `(sensor_x, sensor_y)` and the primary probe at `(sensor_x - x_offset, sensor_y - y_offset)` must stay inside `[stepper_x]` / `[stepper_y]` limits. See [docs/HARDWARE_MOUNTING.md](docs/HARDWARE_MOUNTING.md).
 
 ---
 
-## Sequence (`BEANZ_CALIBRATE`)
+## Quick Install
 
-1. **Home the printer** (`G28` if X/Y/Z are not already homed).
-2. **Run `prep_gcode`** (optional — e.g., deploy a servo or run nozzle cleaning after homing).
-3. **Probe Z over the loadcell with `primary_probe`** at `(sensor_x - probe.x_offset, sensor_y - probe.y_offset)` (`probe_samples` runs, median value).
-4. **Probe Z over the loadcell with the nozzle** at `(sensor_x, sensor_y)` using `loadcell` (`probe_samples` runs, median value).
-5. **Run `end_gcode`** (optional — e.g., retract a servo).
-6. **Compare Z measurements and apply the new Z-offset**:
-   ```text
-   measured_z_offset = probe_raw_z - nozzle_z
-   gcode_z_offset    = configured_probe_z_offset - measured_z_offset
-   ```
-   Executes `SET_GCODE_OFFSET Z=<gcode_z_offset>`, then optionally runs `G28` if `home_after_measurement: True`.
-
----
-
-## Installation
-
-SSH into your Klipper/Kalico host (Raspberry Pi, CB1/BTT Pi, Nebula Pad / SimpleAF, etc.) and run:
+SSH into your Klipper/Kalico host (Raspberry Pi, CB1/BTT Pi, Nebula Pad / SimpleAF) and run:
 
 ```bash
 cd ~    # or /usr/data on Creality OS / Nebula Pad
@@ -42,108 +24,56 @@ chmod +x install.sh
 ./install.sh
 ```
 
-[install.sh](install.sh) symlinks [beanz.py](klippy/extras/beanz.py) into Klipper's `klippy/extras/` and creates `<printer_data>/config/beanz/` with a single primary configuration file: [beanz.cfg](config/beanz/beanz.cfg).
-
-Add it to `printer.cfg`:
+Then add to `printer.cfg`:
 
 ```ini
 [include beanz/beanz.cfg]
 ```
+
+*(Pass `./install.sh -n` if you prefer to restart Klipper manually from Fluidd/Mainsail.)*
 
 ---
 
 ## Configuration (`beanz/beanz.cfg`)
 
-Your primary probe and loadcell must already be configured and calibrated separately (e.g. `LOAD_CELL_DIAGNOSTIC` + `LOAD_CELL_CALIBRATE` for `[load_cell_probe]` with `register_as_probe: False` in Kalico/SimpleAF, and `PROBE_CALIBRATE` for `[bltouch]`/`[probe]`).
+Fill in the four required values (`primary_probe`, `loadcell`, `sensor_x`, `sensor_y`):
 
 ```ini
 [beanz]
-primary_probe: probe           # REQUIRED: e.g. probe, bltouch, or named probe
-loadcell: load_cell_probe      # REQUIRED: e.g. load_cell_probe or load_cell
-probe_speed: 1.0               # Z speed while probing (mm/s)
-probe_samples: 3               # Number of runs per sensor (median is used)
-home_after_measurement: False  # Re-home (G28) after applying the new offset
+# 1. Sensors (REQUIRED)
+primary_probe: bltouch          # e.g. probe, bltouch, or named probe
+loadcell: load_cell_probe       # Use "load_cell" on mainline Klipper
 
-sensor_x: -10.0                # REQUIRED: X coordinate of the off-bed loadcell
-sensor_y: 110.0                # REQUIRED: Y coordinate of the off-bed loadcell
-travel_speed: 120.0            # XY travel speed to the sensor coordinates (mm/s)
-safe_z: 10.0                   # Minimum Z height for safe XY travel (mm)
+# 2. Probing Behavior
+probe_speed: 1.0                # 0.5-1.0 mm/s recommended for HX711 @ 80 SPS
+probe_samples: 3                # Runs per sensor (median is used)
+#max_offset_delta: 1.5          # Optional guard: abort if |gcode_z_offset| exceeds this (mm)
+home_after_measurement: False   # Keep False if homing clears Z offset
 
+# 3. Location & Clearance (MEASURE ON YOUR PRINTER)
+sensor_x: 228.0                 # REQUIRED: off-bed strike plate X
+sensor_y: 110.0                 # REQUIRED: off-bed strike plate Y
+travel_speed: 120.0             # XY travel speed (mm/s)
+safe_z: 10.0                    # Must clear strike plate top by 5-10 mm
+
+# 4. Optional Hooks
 prep_gcode:
+    M109 S150                   # Soften nozzle residue without oozing
 end_gcode:
 ```
-
-> **Note:** `primary_probe`, `loadcell`, `sensor_x`, and `sensor_y` are all **required**. `[beanz]` refuses to load if any of them are blank or missing. INI config sections cannot have two keys both named `speed`, so Z probing speed is `probe_speed` and XY travel speed is `travel_speed`.
->
-> **Note on `home_after_measurement: True`:** Standard Klipper `G28` preserves `SET_GCODE_OFFSET`, but if your `[homing_override]` macro explicitly calls `SET_GCODE_OFFSET Z=0`, disable that line or keep `home_after_measurement: False`.
-
----
-
-## Complete Example (**FOR REFERENCE ONLY — DO NOT USE AS-IS**)
 
 > [!WARNING]
-> **THIS IS AN EXAMPLE ONLY — DO NOT COPY AND USE THIS CONFIG AS-IS!**
-> Pin assignments, `x_offset`/`y_offset`, `z_offset`, `counts_per_gram`, `sensor_x`/`sensor_y`, and `safe_z` are hardware-specific. Using example values on your machine without verifying and calibrating them for your own printer **may crash the toolhead or probe and cause hardware damage**.
-
-In `printer.cfg`, you already have your standard `[bltouch]` and `[load_cell]` configured and calibrated separately:
-
-```ini
-# printer.cfg
-[bltouch]
-sensor_pin: ^PC5
-control_pin: PB0
-x_offset: -31.8
-y_offset: -40.5
-z_offset: 2.000                # Calibrated via PROBE_CALIBRATE
-
-[load_cell]
-sensor_type: hx711
-sclk_pin: PB1
-dout_pin: ^PC4
-counts_per_gram: 131.75        # Calibrated via LOAD_CELL_CALIBRATE
-reference_tare_counts: 537140  # Calibrated via LOAD_CELL_CALIBRATE
-
-[include beanz/beanz.cfg]
-```
-
-And your filled-in `beanz/beanz.cfg` looks like this:
-
-```ini
-# <printer_data>/config/beanz/beanz.cfg
-[beanz]
-primary_probe: bltouch
-loadcell: load_cell
-probe_speed: 1.0
-probe_samples: 3
-home_after_measurement: False
-
-sensor_x: -10.0
-sensor_y: 110.0
-travel_speed: 120.0
-safe_z: 10.0
-
-prep_gcode:
-    M109 S150
-
-end_gcode:
-```
-
-> **Kalico / SimpleAF alternative:** If you configured `[load_cell_probe]` with `register_as_probe: False` instead of `[load_cell]`, set `loadcell: load_cell_probe` in `beanz/beanz.cfg`.
+> **Example values only** — always measure and verify your own pin assignments, probe offsets, travel limits, and `safe_z` before running motion commands. Wrong coordinates can crash the toolhead.
 
 ---
 
-## G-Code Commands
+## First-Run Checklist
 
-| Command | Description |
-| --- | --- |
-| `BEANZ_CALIBRATE [SAMPLES=n] [APPLY=0\|1]` | Run the full sequence and apply `SET_GCODE_OFFSET Z=...` (pass `APPLY=0` for a dry run) |
-| `BEANZ_STATUS` | Show sensor coordinates, configured probe offset, and last calibration result |
-
-(`AUTO_BEANZ_CALIBRATE` is also registered as an alias for `BEANZ_CALIBRATE`.)
-
----
-
-## Example `START_PRINT` Integration
+1. Run `LOAD_CELL_DIAGNOSTIC` (confirm stable readings & ~80 SPS on HX711).
+2. Run `LOAD_CELL_CALIBRATE` and `SAVE_CONFIG`.
+3. Home (`G28`), jog to `(sensor_x, sensor_y)` and `(sensor_x - x_offset, sensor_y - y_offset)` at a high Z (`Z30`) to confirm alignment.
+4. Run `BEANZ_CALIBRATE APPLY=0` (dry run) and check `BEANZ_STATUS` for repeatability and sample spread (`probe_spread` / `nozzle_spread`).
+5. Add `BEANZ_CALIBRATE` to your `START_PRINT` macro **after** `G28`, `Z_TILT_ADJUST`, and any `SET_GCODE_OFFSET Z=0.0`, and **before** `BED_MESH_CALIBRATE`.
 
 ```ini
 [gcode_macro START_PRINT]
@@ -151,11 +81,12 @@ gcode:
     {% set BED_TEMP = params.BED_TEMP|default(60)|float %}
     {% set EXTRUDER_TEMP = params.EXTRUDER_TEMP|default(210)|float %}
     M140 S{BED_TEMP}
-    M104 S150                  # Soften tip residue without oozing
+    M104 S150
     M190 S{BED_TEMP}
     M109 S150
     SET_GCODE_OFFSET Z=0.0
     G28
+    # Z_TILT_ADJUST / G28 Z here if used
     BEANZ_CALIBRATE
     BED_MESH_CALIBRATE ADAPTIVE=1
     M109 S{EXTRUDER_TEMP}
@@ -163,18 +94,37 @@ gcode:
 
 ---
 
-## Example Hardware Guides
+## Commands
 
-- [docs/HARDWARE_MOUNTING.md](docs/HARDWARE_MOUNTING.md) — Off-bed mounting geometry & reachability (with Ender 3 V2 + Sprite Pro + CR-Touch example)
-- [docs/WIRING_FLY_E3_ULTRA.md](docs/WIRING_FLY_E3_ULTRA.md) — Example board wiring (Mellow Fly E3 Pro Ultra + Ender 3 V3 KE strain gauge PCB + Nebula Pad / SimpleAF)
+| Command | Description |
+| --- | --- |
+| `BEANZ_CALIBRATE [SAMPLES=n] [APPLY=0\|1]` | Home if needed, probe with `primary_probe` then `loadcell`, and apply `SET_GCODE_OFFSET Z=...` (`APPLY=0` for dry run) |
+| `BEANZ_STATUS` | Show coordinates, probe offset, and last measurement + sample spread |
+
+*(Alias: `AUTO_BEANZ_CALIBRATE`.)*
+
+---
+
+## Hardware Guides
+
+- [docs/HARDWARE_MOUNTING.md](docs/HARDWARE_MOUNTING.md) — Off-bed mounting geometry & reachability
+- [docs/WIRING_FLY_E3_ULTRA.md](docs/WIRING_FLY_E3_ULTRA.md) — Mellow Fly E3 Pro Ultra + Ender 3 V3 KE (`E3V3-LEVELING V1.2` / `AVIAIC HX711`) wiring & 3.3V guide
+
+---
+
+## Credits & Acknowledgements
+
+- **[Klipper](https://www.klipper3d.org/)** and **[Kalico](https://docs.kalico.gg/)** teams and contributors for the probe, `load_cell`, `load_cell_probe`, and `hx71x` frameworks.
+- **SimpleAF** community for Nebula Pad / Ender 3 V3 KE & SE Klipper integration patterns.
+- **Mellow** (`mellow.klipper.cn`) for `FLY-E3 Ultra / Pro Ultra` pinout and wiring documentation.
+- **Creality** for the `E3V3-LEVELING V1.2` (`AVIAIC HX711`) loadcell hardware reference.
+- **Klipper AutoBeanZ** contributors ([MysteriousRSA/Klipper_AutoBeanZ](https://github.com/MysteriousRSA/Klipper_AutoBeanZ)).
 
 ---
 
 ## Disclaimer
 
-This software and documentation are provided **"AS IS"**, without warranty of any kind. By installing or running **Klipper AutoBeanZ**, you accept full responsibility for verifying your wiring, coordinates, travel limits, and calibration values before commanding printer motion. **The author and contributors are in no way responsible for any damage caused to your printer or property, or for any impact on the user's mental or physical health.**
-
----
+Provided **"AS IS"**, without warranty of any kind. Always verify wiring, coordinates, travel limits, and calibration values before commanding motion. The author and contributors are not responsible for any damage to your printer, property, or health.
 
 ## License
 
