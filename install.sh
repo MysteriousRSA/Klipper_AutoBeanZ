@@ -7,6 +7,7 @@ set -eu
 REPO_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 PLUGIN_SRC="${REPO_DIR}/klippy/extras/beanz.py"
 CFG_SRC="${REPO_DIR}/config/beanz/beanz.cfg"
+PROMPTS_SRC="${REPO_DIR}/config/beanz/beanz_prompts.cfg"
 
 KLIPPER_DIR=""
 CONFIG_DIR=""
@@ -98,7 +99,16 @@ install_config() {
     else
         echo "Existing ${dest_cfg} found; leaving untouched."
     fi
+
+    dest_prompts="${dest_dir}/beanz_prompts.cfg"
+    if [ -f "$PROMPTS_SRC" ] && [ ! -f "$dest_prompts" ]; then
+        cp "$PROMPTS_SRC" "$dest_prompts"
+        echo "Created ${dest_prompts}"
+    elif [ -f "$dest_prompts" ]; then
+        echo "Existing ${dest_prompts} found; leaving untouched."
+    fi
     echo "Include in printer.cfg with: [include beanz/beanz.cfg]"
+    echo "Optional Fluidd/Mainsail popup wizard: [include beanz/beanz_prompts.cfg]"
 }
 
 add_moonraker_update_manager() {

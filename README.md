@@ -28,6 +28,7 @@ Then add to `printer.cfg`:
 
 ```ini
 [include beanz/beanz.cfg]
+[include beanz/beanz_prompts.cfg]   # Optional: BEANZ_WIZARD popup for Fluidd/Mainsail
 ```
 
 *(Pass `./install.sh -n` if you prefer to restart Klipper manually from Fluidd/Mainsail.)*
@@ -41,24 +42,23 @@ Fill in the four required values (`primary_probe`, `loadcell`, `sensor_x`, `sens
 ```ini
 [beanz]
 # 1. Sensors (REQUIRED)
-primary_probe: bltouch          # e.g. probe, bltouch, or named probe
+primary_probe: probe            # e.g. probe, bltouch, or named probe
 loadcell: load_cell_probe       # Use "load_cell" on mainline Klipper
 
 # 2. Probing Behavior
-probe_speed: 1.0                # 0.5-1.0 mm/s recommended for HX711 @ 80 SPS
+probe_speed: 1.0                # Z probing speed (mm/s); adjust for your loadcell sample rate
 probe_samples: 3                # Runs per sensor (median is used)
 #max_offset_delta: 1.5          # Optional guard: abort if |gcode_z_offset| exceeds this (mm)
 home_after_measurement: False   # Keep False if homing clears Z offset
 
 # 3. Location & Clearance (MEASURE ON YOUR PRINTER)
-sensor_x: 228.0                 # REQUIRED: off-bed strike plate X
-sensor_y: 110.0                 # REQUIRED: off-bed strike plate Y
+sensor_x: 0.0                   # REQUIRED: off-bed strike plate X
+sensor_y: 0.0                   # REQUIRED: off-bed strike plate Y
 travel_speed: 120.0             # XY travel speed (mm/s)
 safe_z: 10.0                    # Must clear strike plate top by 5-10 mm
 
 # 4. Optional Hooks
 prep_gcode:
-    M109 S150                   # Soften nozzle residue without oozing
 end_gcode:
 ```
 
@@ -69,7 +69,7 @@ end_gcode:
 
 ## First-Run Checklist
 
-1. Run `LOAD_CELL_DIAGNOSTIC` (confirm stable readings & ~80 SPS on HX711).
+1. Run `LOAD_CELL_DIAGNOSTIC` (confirm stable readings, expected sample rate, and low noise).
 2. Run `LOAD_CELL_CALIBRATE` and `SAVE_CONFIG`.
 3. Home (`G28`), jog to `(sensor_x, sensor_y)` and `(sensor_x - x_offset, sensor_y - y_offset)` at a high Z (`Z30`) to confirm alignment.
 4. Run `BEANZ_CALIBRATE APPLY=0` (dry run) and check `BEANZ_STATUS` for repeatability and sample spread (`probe_spread` / `nozzle_spread`).
@@ -100,6 +100,7 @@ gcode:
 | --- | --- |
 | `BEANZ_CALIBRATE [SAMPLES=n] [APPLY=0\|1]` | Home if needed, probe with `primary_probe` then `loadcell`, and apply `SET_GCODE_OFFSET Z=...` (`APPLY=0` for dry run) |
 | `BEANZ_STATUS` | Show coordinates, probe offset, and last measurement + sample spread |
+| `BEANZ_WIZARD` | Open the guided Fluidd/Mainsail calibration popup (requires `[include beanz/beanz_prompts.cfg]` and `[respond]`) |
 
 *(Alias: `AUTO_BEANZ_CALIBRATE`.)*
 
@@ -116,8 +117,8 @@ gcode:
 
 - **[Klipper](https://www.klipper3d.org/)** and **[Kalico](https://docs.kalico.gg/)** teams and contributors for the probe, `load_cell`, `load_cell_probe`, and `hx71x` frameworks.
 - **SimpleAF** community for Nebula Pad / Ender 3 V3 KE & SE Klipper integration patterns.
-- **Mellow** (`mellow.klipper.cn`) for `FLY-E3 Ultra / Pro Ultra` pinout and wiring documentation.
-- **Creality** for the `E3V3-LEVELING V1.2` (`AVIAIC HX711`) loadcell hardware reference.
+- **Mellow** (`mellow.klipper.cn`) for the example `FLY-E3 Ultra / Pro Ultra` pinout and wiring documentation in `docs/`.
+- **Creality** for the example `E3V3-LEVELING V1.2` (`AVIAIC HX711`) hardware reference in `docs/`.
 - **Klipper AutoBeanZ** contributors ([MysteriousRSA/Klipper_AutoBeanZ](https://github.com/MysteriousRSA/Klipper_AutoBeanZ)).
 
 ---
